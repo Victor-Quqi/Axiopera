@@ -20,6 +20,15 @@ pub(super) fn initialize() -> Value {
            "clientInfo":{"name":"axiopera","version":env!("CARGO_PKG_VERSION")}})
 }
 
+fn forwards_child_calls(version: &str) -> bool {
+    let release = version.split('+').next().unwrap_or(version);
+    let parts = release
+        .split('.')
+        .map(str::parse::<u64>)
+        .collect::<Result<Vec<_>, _>>();
+    matches!(parts.as_deref(), Ok([major, minor, patch]) if (*major, *minor, *patch) >= (1, 5, 16))
+}
+
 pub(super) fn option<'a>(reply: &'a Value, id: &str) -> Option<&'a Value> {
     reply["configOptions"]
         .as_array()?
@@ -198,7 +207,7 @@ impl Agy {
         }
         let (proc, stdout) = Proc::spawn(exe, &args, spec)?;
         let (rpc, incoming) = Rpc::start(stdout, proc.stdin.clone());
-        rpc.call("initialize", initialize()).await?;
+        let info = rpc.call("initialize", initialize()).await?;
         let mut mcp_args = vec![
             "mcp".to_string(),
             "--caller".into(),
@@ -285,6 +294,9 @@ impl Agy {
         let state = Arc::new(Mutex::new(State::default()));
         let driver = Driver {
             rpc: rpc.clone(),
+            legacy_children: !forwards_child_calls(
+                info["agentInfo"]["version"].as_str().unwrap_or(""),
+            ),
             root: session.clone(),
             brain,
             cwd: spec.cwd.clone(),
@@ -393,6 +405,31 @@ struct Journal {
 }
 
 impl Journal {
+    fn observe_input(&mut self, row: &Value, state: &Mutex<State>, events: &Events) {
+        if row["type"] == "USER_INPUT" && row["source"] == "USER_EXPLICIT" {
+            if let Some(text) = row["content"]
+                .as_str()
+                .and_then(|body| body.strip_prefix("<USER_REQUEST>\n"))
+                .and_then(|body| body.rsplit_once("\n</USER_REQUEST>"))
+                .map(|(text, _)| text)
+                && state
+                    .lock()
+                    .unwrap()
+                    .inputs
+                    .0
+                    .iter()
+                    .any(|(_, input)| input.trim_end() == text.trim_end())
+            {
+                self.user_inputs.push(text.to_owned());
+            }
+        } else if row["type"] == "PLANNER_RESPONSE" && !self.user_inputs.is_empty() {
+            let mut state = state.lock().unwrap();
+            for text in self.user_inputs.drain(..) {
+                state.inputs.read(&text, events);
+            }
+        }
+    }
+
     // The rows to act on now, in order: all read so far up to the first that `waits`, which
     // stays with those after it for a later call.
     fn ready(&mut self, rows: Vec<Value>, waits: impl Fn(&Value) -> bool) -> Vec<Value> {
@@ -519,6 +556,7 @@ fn system_sender(row: &Value) -> Option<&str> {
 
 struct Driver {
     rpc: Rpc,
+    legacy_children: bool,
     root: String,
     brain: PathBuf,
     cwd: PathBuf,
@@ -543,6 +581,18 @@ impl Drop for Driver {
 }
 
 impl Driver {
+    // Forwarded calls arrive on the root wire session. The prefix is only used
+    // for attribution; approval replies still belong to the original request.
+    fn tool_owner<'a>(&self, session: &'a str, id: &'a str) -> &'a str {
+        if !self.legacy_children
+            && let Some((owner, _)) = id.split_once(':')
+            && Uuid::try_parse(owner).is_ok()
+        {
+            return owner;
+        }
+        session
+    }
+
     async fn run(mut self, mut incoming: mpsc::UnboundedReceiver<Incoming>) {
         let mut tick = tokio::time::interval(Duration::from_millis(300));
         loop {
@@ -611,11 +661,12 @@ impl Driver {
                 }
                 let name = u["name"].as_str().unwrap_or("tool");
                 let finish = matches!(u["status"].as_str(), Some("completed" | "failed"));
-                if finish {
-                    if let Some(gone) = self.approvals.remove(&(session.to_owned(), id.to_owned()))
-                    {
-                        let _ = gone.send(());
-                    }
+                if finish
+                    && let Some(gone) = self.approvals.remove(&(session.to_owned(), id.to_owned()))
+                {
+                    let _ = gone.send(());
+                }
+                if self.legacy_children && finish {
                     if root && s.tools.remove(&key) && s.prompt.is_none() {
                         s.waking = true;
                     }
@@ -624,7 +675,7 @@ impl Driver {
                     } else if let Some(completed) = s.spawns.get_mut(&key) {
                         *completed = Some(Instant::now());
                     }
-                } else if u["sessionUpdate"] == "tool_call" {
+                } else if self.legacy_children && u["sessionUpdate"] == "tool_call" {
                     if root {
                         s.tools.insert(key.clone());
                     }
@@ -633,7 +684,7 @@ impl Driver {
                     }
                 }
                 if u["sessionUpdate"] == "tool_call" {
-                    if root && !s.text.is_empty() {
+                    if self.tool_owner(session, id) == self.root && !s.text.is_empty() {
                         let _ = self
                             .events
                             .send(AgentEvent::Said(std::mem::take(&mut s.text)));
@@ -693,17 +744,16 @@ impl Driver {
             return;
         }
         let (tx, rx) = oneshot::channel();
-        let key = (
-            session.to_owned(),
-            tool["toolCallId"].as_str().unwrap_or("").to_owned(),
-        );
+        let call_id = tool["toolCallId"].as_str().unwrap_or("");
+        let key = (session.to_owned(), call_id.to_owned());
         if let Some(previous) = self.approvals.insert(key, tx) {
             let _ = previous.send(());
         }
-        let summary = if session == self.root {
+        let owner = self.tool_owner(session, call_id);
+        let summary = if owner == self.root {
             title.to_owned()
         } else {
-            format!("subagent {session}: {title}")
+            format!("subagent {owner}: {title}")
         };
         let decision = super::ask_withdrawable_approval(
             &self.events,
@@ -729,6 +779,18 @@ impl Driver {
     }
 
     async fn inspect(&mut self) {
+        if !self.legacy_children {
+            // ACP keeps session/prompt open through child and background work.
+            // Only consumption of in-turn input still needs the root transcript.
+            let journal = self.journals.get_mut(&self.root).unwrap();
+            for row in journal
+                .drain(&transcript(&self.brain, &self.root))
+                .unwrap_or_default()
+            {
+                journal.observe_input(&row, &self.state, &self.events);
+            }
+            return;
+        }
         let mut updates = Vec::new();
         for (sid, journal) in &mut self.journals {
             let rows = journal
@@ -757,30 +819,11 @@ impl Driver {
             });
             for r in rows {
                 let body = r["content"].as_str().unwrap_or("");
+                if sid == self.root {
+                    journal.observe_input(&r, &self.state, &self.events);
+                }
                 match r["type"].as_str() {
-                    Some("USER_INPUT") if sid == self.root && r["source"] == "USER_EXPLICIT" => {
-                        if let Some(text) = body.strip_prefix("<USER_REQUEST>\n").and_then(|text| {
-                            text.rsplit_once("\n</USER_REQUEST>")
-                                .map(|(input, _)| input)
-                        }) && self
-                            .state
-                            .lock()
-                            .unwrap()
-                            .inputs
-                            .0
-                            .iter()
-                            .any(|(_, input)| input.trim_end() == text.trim_end())
-                        {
-                            journal.user_inputs.push(text.to_owned());
-                        }
-                    }
                     Some("PLANNER_RESPONSE") if r["status"] == "DONE" => {
-                        if !journal.user_inputs.is_empty() {
-                            let mut state = self.state.lock().unwrap();
-                            for text in journal.user_inputs.drain(..) {
-                                state.inputs.read(&text, &self.events);
-                            }
-                        }
                         let calls = r["tool_calls"]
                             .as_array()
                             .map(Vec::as_slice)
@@ -886,6 +929,96 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_forwarding_requires_a_known_release() {
+        for version in ["1.5.16", "1.5.16+build.2", "1.5.17", "1.10.0", "2.0.0"] {
+            assert!(forwards_child_calls(version), "{version}");
+        }
+        for version in ["1.5.9", "1.5.15", "1.5.16-rc.1", "", "unknown"] {
+            assert!(!forwards_child_calls(version), "{version}");
+        }
+    }
+
+    fn test_driver(root: &str, brain: &Path, events: Events, legacy_children: bool) -> Driver {
+        Driver {
+            rpc: Rpc::closed(),
+            legacy_children,
+            root: root.to_owned(),
+            brain: brain.to_owned(),
+            cwd: brain.to_owned(),
+            tier: Tier::Work,
+            events,
+            state: Arc::default(),
+            journals: HashMap::from([(root.to_owned(), Journal::default())]),
+            candidates: HashMap::new(),
+            approvals: HashMap::new(),
+            parent_woke: false,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn forwarded_children_share_one_prompt_but_have_independent_approvals() {
+        let root = Uuid::new_v4().to_string();
+        let brain = std::env::temp_dir().join(&root);
+        let (events, mut rx) = Events::channel();
+        let mut driver = test_driver(&root, &brain, events, false);
+        driver.state.lock().unwrap().prompt = Some(9);
+        driver.update(
+            &json!({"sessionId":root,"update":{"sessionUpdate":"tool_call",
+            "name":"invoke_subagent","toolCallId":"spawn"}}),
+        );
+        assert!(matches!(rx.try_recv(), Ok(AgentEvent::Tool { .. })));
+        driver.update(
+            &json!({"sessionId":root,"update":{"sessionUpdate":"agent_message_chunk",
+            "content":{"text":"parent reply"}}}),
+        );
+        let mut pending = Vec::new();
+        for request in [1, 2] {
+            let child = Uuid::new_v4();
+            let call = format!("{child}:call_1");
+            let tool = json!({"sessionUpdate":"tool_call","name":"run_command","toolCallId":call});
+            driver.update(&json!({"sessionId":root,"update":tool}));
+            assert!(matches!(rx.try_recv(), Ok(AgentEvent::Tool { .. })));
+            let permission = json!({"sessionId":root,"toolCall":tool,"options":[
+                {"kind":"allow_once","optionId":"yes"}, {"kind":"reject_once","optionId":"no"}
+            ]});
+            driver.permission(json!(request), &permission).await;
+            let AgentEvent::Approval(approval) = rx.try_recv().unwrap() else {
+                panic!("expected a child approval");
+            };
+            assert_eq!(approval.summary, format!("subagent {child}: run_command"));
+            pending.push((call, approval));
+        }
+        let (cancelled, approval) = pending.pop().unwrap();
+        driver.update(
+            &json!({"sessionId":root,"update":{"sessionUpdate":"tool_call_update",
+            "toolCallId":cancelled,"status":"failed"}}),
+        );
+        tokio::time::timeout(Duration::from_secs(1), approval.withdrawn)
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, remaining) = pending.pop().unwrap();
+        remaining.reply.send(Decision::Approve).unwrap();
+        driver
+            .receive(Incoming::Reply {
+                id: 9,
+                result: Ok(json!({"stopReason":"end_turn"})),
+            })
+            .await;
+        assert!(
+            matches!(rx.try_recv(), Ok(AgentEvent::TurnEnded { ok: true, result, .. }) if result == "parent reply")
+        );
+        let s = driver.state.lock().unwrap();
+        assert!(
+            s.prompt.is_none()
+                && s.tools.is_empty()
+                && s.spawns.is_empty()
+                && s.children.is_empty()
+                && !s.waking
+        );
+    }
 
     #[tokio::test]
     async fn accepting_a_steer_keeps_the_turn_open_until_its_own_reply() {
@@ -1054,19 +1187,7 @@ mod tests {
             ],
         );
         let (events, mut rx) = Events::channel();
-        let mut driver = Driver {
-            rpc: Rpc::closed(),
-            root: root.clone(),
-            brain: brain.clone(),
-            cwd: brain.clone(),
-            tier: Tier::Work,
-            events,
-            state: Arc::default(),
-            journals: HashMap::from([(root.clone(), Journal::default())]),
-            candidates: HashMap::new(),
-            approvals: HashMap::new(),
-            parent_woke: false,
-        };
+        let mut driver = test_driver(&root, &brain, events, true);
         driver.inspect().await;
         assert!(rx.try_recv().is_err());
         write(&child, vec![from(&root)]);

@@ -9,6 +9,8 @@
 | Windows 11 | 跨宿主派发、消息、续接与取消 | Claude Code 2.1.296、Codex 0.162.1、Grok 1.0.52 |
 | Windows 11 | read 档 MCP、Codex elevated sandbox、消费确认、宿主通知和插件 | Claude Code 2.1.302 至 2.1.312、VS Code 扩展 2.1.301；Codex 0.163.0、0.164.0，共享 daemon 0.160.0，桌面端内置 0.162.0-alpha.17.2、0.163.0-alpha.10.2；Grok 1.0.62、1.0.67 |
 | Windows 11 | [个人命令禁令、AGY 派发与宿主收件](#antigravity-cli-1511) | Antigravity CLI 1.5.7、1.5.11 |
+| Windows 11 | [原生 ACP 等待后台任务、转发子任务审批的版本分界](#agy-新版-acp-的最低版本) | Antigravity CLI 1.5.14、1.5.15、1.5.16 |
+| Windows 11 | [AGY 后台任务、并发审批、文件访问、只读工具与模型续接](#antigravity-cli-1517) | Antigravity CLI 1.5.17 |
 | Windows 11 | 任务派发、原会话冷续接、宿主 TUI 收件、原生子任务、[模型默认值与 `top` 实际画面](#pi-与-opencode-的模型和任务显示) | Pi 1.6.0、OpenCode 2.3.2 |
 | Linux，WSL2 Ubuntu 24.04 | 三家原生 Linux CLI 的端到端流程、sandbox 回连、进程组取消和 Codex 宿主推送 | Claude Code 2.1.296、Codex 0.162.1、Grok 1.0.52 |
 | Linux，WSL2 Ubuntu 24.04.4 | Pi full、OpenCode read/full 的工具、轮中追加与续接，两个原生 TUI 的忙闲收件，模型默认值与实际请求 | Pi 1.6.0、OpenCode 2.3.2 |
@@ -98,6 +100,34 @@ Windows 11 上的原生 CLI 与 Axiopera 任务验证结果如下。
 | 原生子会话 | work 父任务能在首轮结束后交付子任务结果。审批包含子会话 ID 和完整命令；双子会话的批准、拒绝和取消各自独立。模拟 ACP 覆盖并发创建部分失败、创建回复与子会话记录乱序、父会话答复先于子会话记录可读时的唤醒。 |
 | 模型与强度 | 同一目录下，原生终端使用 Hydrogen / High，原生 ACP 新会话使用 Argon / Medium。Axiopera 的查询及新任务继承可用的终端偏好；显式指定的模型和强度生效。跨进程续接保留任务原值。模拟 ACP 覆盖终端偏好被拒时的启动和目录回退。 |
 | 模型目录 | 文本和 JSON 均按模型列出强度。实测目录中，Argon、Flash、Opus、Sonnet 有 low、medium、high，Hydrogen 另有 xhigh，Orchestrator、GPT-OSS 无独立强度菜单。逐模型查询保留派发默认值。 |
+
+## AGY 新版 ACP 的最低版本
+
+Windows 11 上，同时满足“父轮等普通后台任务结束”和“仅连接父会话即可区分、处理子任务审批”的最低版本是 **1.5.16**。使用官方 Windows x64 发行包，核对 SHA-256、可执行文件版本和 ACP 握手版本。每个用例使用独立的工作区和用户目录。
+
+| AGY | 普通后台命令 | 两个原生子任务并发审批 |
+|---|---|---|
+| 1.5.14 | 脚本在工作区等待放行。父会话先返回 `end_turn`，放行后脚本才写出随机值。 | — |
+| 1.5.15 | 同一用例中，放行后脚本写出随机值，父轮带回该值才返回。 | 仅连接父会话时，`default` 和严格审批的 `auto` 都在两个子任务发起命令后等了 76 秒，未收到审批，两份标记均未写入。对照组在 `auto` 下分别 `session/load` 两个子会话，收到两个请求，只有获准的脚本写入标记。 |
+| 1.5.16 | 原生 ACP 等到脚本写入才返回。通过 Axiopera 派发的 work 任务也在写入后才结束等待，结果含同一随机值，状态为 idle。 | 仅连接父会话。`default` 和严格审批的 `auto` 均验证了一项批准、一项拒绝，`auto` 另测了取消。每组两个审批同时待决，`toolCallId` 的 UUID 前缀与实际发起命令的子会话一一对应。拒绝一项后，另一项延时 12 秒写入标记，父轮等到写入后才返回。 |
+
+上游分别在 [1.5.15](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.15) 和 [1.5.16](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.16) 的发行说明中记录了后台轮次和子任务审批的变更。
+
+通过 Axiopera 派发两个同轮请求审批的子任务，1.5.15 分别载入两个子会话，批准后各自完成。1.5.16 和 1.5.17 均只连接父会话，审批标注的子会话 ID 与实际发起命令的记录一致。拒绝一个、批准另一个后，只有获准的脚本在延时 14 秒后写入标记。`wait` 在写入后返回，取走轮末结果后再次 `wait` 返回空闲退出码 4。
+
+## Antigravity CLI 1.5.17
+
+Windows 11，使用临时 AGY 用户目录、工作区和 Axiopera daemon。
+
+| 范围 | 实测结果 |
+|---|---|
+| 后台任务与中途消息 | work 任务用原生 `run_command` 在后台启动脚本。脚本延时 14 秒后写入并输出随机值，`axiopera wait` 在写入后返回。另在脚本运行期间发送带独立随机值的 `send`，同一轮的结果包含两个值，记录有 `input_read`，任务进入 idle。 |
+| 原生子任务审批 | 仅连接父 ACP 会话，同时派两个子任务。`default` 和启用严格审批的 `auto` 均把请求发到父 `sessionId`，`toolCallId` 中冒号前的 UUID 分别与实际发起操作的子会话一致。批准一个、拒绝或取消另一个请求，只有获准的脚本写入标记。 |
+| 托管子任务收尾与取消 | Axiopera 0.5.3 发版构建在两次派发中均遇到被拒子会话停在 `GENERIC/ERROR`，父轮已交付，任务仍为 running。改用父 ACP 会话后，相同用例在一轮内进入 idle。另在两个请求均待审批时取消任务，两个审批随即失效，两份脚本均未启动。 |
+| work 文件访问 | 原生 `--sandbox` 加 `auto` 时，`read_file` 读出同级临时 Git 仓库文件的随机值，`edit_file` 替换原行，全程没有审批请求。 |
+| read 工具 | 自定义 agent 新建会话首轮未调用客户端 MCP 的 `answers`。对同一会话执行 `session/resume` 后，调用返回随机回执。声明原生 `list_dir`、`find_by_name` 后，仍未找到随机嵌套文件。托管 read 首轮实际调用 `answers`、`list_directory` 和 `read_file`，返回文件中的随机值。 |
+| 模型与冷续接 | 终端分别选中 Hydrogen / Low、Carbon / High 时，同目录新建的原生 ACP 会话均选中 Neon / High。显式选中上述组合或 Orchestrator (Carbon) 并完成一轮后，跨进程原生续接均回到 Neon / High。托管任务继承 Flash / Medium。停止 daemon 并把终端偏好改成 Carbon / High 后，原任务以同一会话 ID 和 Flash / Medium 恢复，凭对话历史返回上轮随机值。 |
+| Orchestrator 角色 | 规划设为 Carbon / Low，执行设为 Hydrogen / Medium，同一文件任务在原生终端的会话记录中分别使用 `gemini-4-carbon-low` 和 `gemini-4-hydrogen-medium`。原生 ACP 和 Axiopera 均完成了文件操作，两者记录的模型名均为 `gemini-pro-orchestrator` 和 `gemini-flash-worker-agy`。这两个名称不足以核实服务端使用的角色模型和强度。 |
 
 ## Pi 与 OpenCode 的模型和任务显示
 

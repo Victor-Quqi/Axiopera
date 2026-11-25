@@ -70,7 +70,7 @@ Codex 不再等待某个请求的应答时发出 `serverRequest/resolved`，应�
 
 后端自己拒绝且没有请求批准的操作，按原生错误返回给子 agent。适配器通过 Claude 的 `permission_denials`、Codex 的 auto-review 结果、Grok 工具错误中的 `Auto mode blocked this action` 识别并记录。
 
-AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP。read 的 agent 定义保存在 Axiopera 任务目录。原生子 agent 的 ID 来自父会话记录，适配器核对其首条系统记录的发送者，再在同一进程载入子会话接收审批。
+AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP。read 的 agent 定义保存在 Axiopera 任务目录。AGY 1.5.16 起，父会话转发原生子 agent 的审批，`toolCallId` 的前缀标明子会话。父轮等子任务和普通后台命令结束后返回。旧版仍从父会话记录发现子会话，核对发送者后单独载入，并通过会话记录跟踪后台任务收尾。
 
 ## 可执行文件与配置继承
 
@@ -115,7 +115,7 @@ OpenCode v2 每项任务使用带随机密码的本机私有服务。首次提�
 | 中途消息 | stdin user 消息 | `turn/steer` | `_x.ai/interject` | 同一会话追加 `session/prompt` |
 | 中断 | interrupt control request | `turn/interrupt` | `session/cancel` | `session/cancel` |
 | agent 说的话 | assistant 消息的 text block | 完成的 `agentMessage` | `agent_message_chunk` 累积到下一次工具调用、`response_completed` 或轮末 | `agent_message_chunk` 累积至工具调用或轮末 |
-| 最终结果 | `result.result` | 最后一条 `agentMessage` | 最后一段答复中，最后一次工具调用之后的文字 | 最后一次工具调用之后的文字，后台唤醒的答复取自父会话记录 |
+| 最终结果 | `result.result` | 最后一条 `agentMessage` | 最后一段答复中，最后一次工具调用之后的文字 | 父会话最后一次工具调用之后的文字；旧版后台唤醒的答复取自父会话记录 |
 
 AGY 在审批期间拒收中途消息时，父级输入排入下一轮，兄弟留言随下一轮输入交付。
 
