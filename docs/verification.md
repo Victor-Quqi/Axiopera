@@ -164,6 +164,8 @@ OpenCode 后台 shell 和 Pi 的 `@tintinweb/pi-subagents` 0.26.2 均在首轮�
 
 ## 探针
 
+`python spikes/daemon_restart.py` 连续五次在 `daemon stop` 返回后立即并发启动两个客户端，核对两者都连到同一个新进程。
+
 Python 探针使用 Python 3.12 或更高版本。Pi 和 OpenCode 的 Python 探针以待测 CLI 路径为首个参数，在临时目录中使用本机模型服务，无需模型凭据。`pi_extensions.py` 的 `host` 模式使用 Git，`subagents` 模式会从 npm 下载两个固定版本的插件。`pi_watch.mjs` 只需 Node.js 24 或更高版本和编译好的 Axiopera。
 
 Claude、Codex 和 Grok 探针默认查找本机 CLI，调用在线模型的用例需要已登录的 CLI 或有效模型凭据，并消耗对应额度。可用 `AXIOPERA_PROBE_CLAUDE`、`AXIOPERA_PROBE_CODEX`、`AXIOPERA_PROBE_GROK` 指定可执行文件路径。各脚本顶部列出参数。
