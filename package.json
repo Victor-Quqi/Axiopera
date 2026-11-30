@@ -1,6 +1,6 @@
 {
   "name": "axiopera-pi",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "private": true,
   "description": "Deliver Axiopera task notifications to Pi sessions",
   "keywords": ["pi-package"],
