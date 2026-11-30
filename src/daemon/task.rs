@@ -334,7 +334,7 @@ async fn drive_agent(
             .get_mut(id)
             .ok_or_else(|| anyhow!("task vanished"))?;
         let inputs = e.pending.drain(..).collect::<Vec<_>>();
-        (e.task.clone(), e.env.clone(), inputs)
+        (e.task.clone(), task_env(e), inputs)
     };
     let Some(env) = env else {
         return Ok(Exit::Failed(
@@ -407,6 +407,12 @@ async fn drive_agent(
         events: erx,
     } = live;
     let backend = backend.insert(started);
+    if let Backend::Pi(pi) = backend {
+        let profile = pi.profile();
+        if profile != task.pi_profile {
+            d.try_update(id, |t| t.pi_profile = profile)?;
+        }
+    }
     *session_file = task.session_file.as_ref().map(|f| f.path.clone());
     let mut waiting = VecDeque::new();
     macro_rules! request {
@@ -639,6 +645,19 @@ fn record_session(d: &Daemon, id: &str, path: Option<&std::path::Path>) -> Resul
     d.try_update(id, |t| t.session_file = fingerprint)
 }
 
+fn task_env(entry: &super::Entry) -> Option<Vec<(String, String)>> {
+    let mut env = entry.env.clone()?;
+    const DIR: &str = "PI_CODING_AGENT_DIR";
+    if let Some(profile) = &entry.task.pi_profile
+        && !env
+            .iter()
+            .any(|(k, _)| k == DIR || cfg!(windows) && k.eq_ignore_ascii_case(DIR))
+    {
+        env.push((DIR.into(), profile.dir.to_string_lossy().into_owned()));
+    }
+    Some(env)
+}
+
 async fn model_error(d: &Daemon, id: &str, error: String) -> String {
     if !agent::models::selection_error(&error) {
         return error;
@@ -647,7 +666,7 @@ async fn model_error(d: &Daemon, id: &str, error: String) -> String {
         (
             entry.task.agent,
             entry.task.cwd.clone(),
-            entry.env.clone(),
+            task_env(entry),
             entry.task.running_on().0.map(str::to_owned),
         )
     });

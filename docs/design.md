@@ -109,7 +109,7 @@ socket 连接返回 EPERM，或启动 daemon 时数据目录只读、无权写�
 
 ## 环境与配置继承
 
-daemon 用调用方经 IPC 传来的环境启动子 agent。环境只留在内存；daemon 重启后，`send` 或 `reply` 续接任务时重新提供环境。受限客户端传来的环境不用于启动进程。
+daemon 用调用方经 IPC 传来的环境启动子 agent。环境只留在内存；daemon 重启后，`send` 或 `reply` 续接任务时重新提供环境。受限客户端传来的环境不用于启动进程。使用自定义配置目录的 Pi 任务另存 Pi 报告的目录及其对 `--agent-dir` 的支持情况，供冷续接与原生接管使用。
 
 启动前清除 `identity::STRIP_VARS` 列出的宿主身份、Pi 通知标记、inbox 凭据和 Codex 客户端标识，注入任务 ID 与数据目录，并把 daemon 所在目录加入 PATH。各 backend 的配置覆盖见[后端文档](backends.md#可执行文件与配置继承)。
 

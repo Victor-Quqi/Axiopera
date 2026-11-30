@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 use super::models::{Catalog, Model};
 use super::{AgentEvent, Events, Inputs, Proc, StartSpec, Steer, Writer};
 use crate::ipc::Tier;
+use crate::store::PiProfile;
 
 type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>;
 
@@ -49,6 +50,7 @@ impl Client {
 struct State {
     catalog_status: Option<String>,
     configured_effort: Option<String>,
+    profile: Option<PiProfile>,
     ready: bool,
     active: bool,
     inputs: Inputs,
@@ -90,6 +92,10 @@ impl Drop for CatalogExtension {
 }
 
 impl Pi {
+    pub fn profile(&self) -> Option<PiProfile> {
+        self.state.lock().unwrap().profile.clone()
+    }
+
     pub async fn start(spec: &StartSpec, exe: &Path, events: Events) -> Result<Self> {
         ensure!(spec.tier == Tier::Full, "Pi supports only the full tier");
         let mut args = vec![
@@ -295,6 +301,42 @@ impl Pi {
     }
 }
 
+fn quote_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        let mut quoted = String::from("'");
+        for c in path.chars() {
+            if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                quoted.push('\'');
+            }
+            quoted.push(c);
+        }
+        quoted.push('\'');
+        quoted
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
+pub fn resume_command(session: &str, file: Option<&Path>, profile: Option<&PiProfile>) -> String {
+    // An explicit profile switch can leave this session's JSONL in the previous profile.
+    let target = file.map(quote_path).unwrap_or_else(|| session.to_owned());
+    let resume = format!("--session {target}");
+    let Some(profile) = profile else {
+        return format!("pi {resume}");
+    };
+    let quoted = quote_path(&profile.dir);
+    if profile.agent_dir_flag {
+        format!("pi --agent-dir {quoted} {resume}")
+    } else if cfg!(windows) {
+        format!(
+            "powershell -NoProfile -Command {{ $env:PI_CODING_AGENT_DIR = {quoted}; pi {resume} }}"
+        )
+    } else {
+        format!("PI_CODING_AGENT_DIR={quoted} pi {resume}")
+    }
+}
+
 fn spawn(
     exe: &Path,
     args: &[String],
@@ -354,6 +396,11 @@ async fn reader(
         writer.trace.line("recv", &line);
         if m["type"] == "extension_ui_request" {
             match m["method"].as_str() {
+                Some("setStatus") if m["statusKey"] == "axiopera-profile" => {
+                    state.lock().unwrap().profile = m["statusText"]
+                        .as_str()
+                        .and_then(|s| serde_json::from_str(s).ok());
+                }
                 Some("setStatus") if m["statusKey"] == "axiopera-catalog" => {
                     state.lock().unwrap().catalog_status =
                         super::nonempty(m["statusText"].as_str());

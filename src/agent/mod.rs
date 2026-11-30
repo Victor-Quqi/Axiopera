@@ -9,7 +9,7 @@ mod grok;
 mod opencode;
 pub use opencode::SessionTakenOver;
 pub mod models;
-mod pi;
+pub(crate) mod pi;
 mod rpc;
 
 use std::collections::{HashMap, VecDeque};

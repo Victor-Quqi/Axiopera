@@ -85,6 +85,8 @@ pub struct Task {
     /// Native session ID once the agent has reported it.
     pub session: Option<String>,
     pub session_file: Option<Fingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pi_profile: Option<PiProfile>,
     pub turns: u32,
     /// Highest turn whose result text has been handed to the parent.
     pub delivered: u32,
@@ -99,6 +101,12 @@ pub struct Task {
     pub detached: bool,
     pub created_ms: u64,
     pub updated_ms: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PiProfile {
+    pub dir: PathBuf,
+    pub agent_dir_flag: bool,
 }
 
 impl Task {

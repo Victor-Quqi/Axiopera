@@ -1,12 +1,17 @@
 // RPC exposes a catalog snapshot. Wait for live provider extensions before selecting their models.
-import { SettingsManager, getAgentDir, resolveCliModel } from "@earendil-works/pi-coding-agent";
+import { SettingsManager, getAgentDir, resolveCliModel, VERSION } from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { resolve } from "node:path";
 
 export default function (pi) {
   pi.registerFlag("axiopera-catalog", { type: "string", description: "Axiopera RPC model selection" });
   pi.on("session_start", async (_, ctx) => {
     const options = JSON.parse(pi.getFlag("axiopera-catalog"));
     try {
+      if (!options.catalog && process.env.PI_CODING_AGENT_DIR) {
+        const [major, minor] = VERSION.split(".").map(Number);
+        ctx.ui.setStatus("axiopera-profile", JSON.stringify({ dir: resolve(getAgentDir()), agent_dir_flag: major > 1 || major === 1 && minor >= 7 }));
+      }
       let loaded;
       const settings = () => loaded ??= SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
       await select(pi, ctx, options, settings);

@@ -1194,6 +1194,7 @@ impl Daemon {
                 status: Status::Queued,
                 session: None,
                 session_file: None,
+                pi_profile: None,
                 turns: 0,
                 delivered: 0,
                 changed_files: Vec::new(),
@@ -1817,7 +1818,11 @@ impl Daemon {
                 Agent::Codex => format!("codex resume {session}"),
                 Agent::Grok => format!("grok -r {session}"),
                 Agent::Agy => format!("agy --conversation {session}"),
-                Agent::Pi => format!("pi --session {session}"),
+                Agent::Pi => agent::pi::resume_command(
+                    session,
+                    entry.task.session_file.as_ref().map(|f| f.path.as_path()),
+                    entry.task.pi_profile.as_ref(),
+                ),
                 Agent::Opencode => format!("opencode --session {session}"),
             };
             let mut task = entry.task.clone();
