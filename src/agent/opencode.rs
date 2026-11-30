@@ -202,9 +202,60 @@ impl Api {
             .context("no selectable OpenCode primary agent was registered")
     }
 
-    async fn models(&self) -> Result<Vec<Value>> {
-        // The model endpoint waits for location plugins. Only then is the primary agent list complete.
+    async fn models(&self, requested: Option<&str>) -> Result<Vec<Value>> {
+        tokio::time::timeout(Duration::from_secs(20), self.ready_models(requested))
+            .await
+            .context("OpenCode model catalog timed out")?
+    }
+
+    async fn model_list(&self) -> Result<Vec<Value>> {
         serde_json::from_value(self.get("/api/model").await?).context("invalid OpenCode model list")
+    }
+
+    async fn ready_models(&self, requested: Option<&str>) -> Result<Vec<Value>> {
+        let info: Value = self
+            .request(Method::GET, "/api/info", None)
+            .await?
+            .json()
+            .await?;
+        let minor = info["version"]
+            .as_str()
+            .and_then(|v| v.strip_prefix("2."))
+            .and_then(|v| v.split('.').next()?.parse::<u32>().ok());
+        if minor.is_some_and(|v| v < 4) {
+            // The 2.3 model endpoint waits for activation itself.
+            return self.model_list().await;
+        }
+        // In 2.4 both endpoints can return 200 during activation. The inventory is
+        // published after the complete batch, including project providers and agents.
+        let interval = Duration::from_millis(200);
+        loop {
+            let plugins = self.get("/api/plugin").await?;
+            if !plugins
+                .as_array()
+                .context("invalid OpenCode plugin list")?
+                .is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(interval).await;
+        }
+        let requested = requested
+            .and_then(|id| id.split_once('/'))
+            .filter(|(p, m)| !p.is_empty() && !m.is_empty());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let models = self.model_list().await?;
+            let ready = requested.is_none_or(|(p, m)| {
+                models
+                    .iter()
+                    .any(|row| row["providerID"] == p && row["id"] == m)
+            });
+            if ready || tokio::time::Instant::now() >= deadline {
+                return Ok(models);
+            }
+            tokio::time::sleep(interval).await;
+        }
     }
 
     async fn jobs(&self, session: &str) -> Result<Vec<Value>> {
@@ -491,7 +542,7 @@ impl OpenCode {
             .join("tasks")
             .join(&spec.task_id)
             .join("opencode-seq");
-        let models = api.models().await?;
+        let models = api.models(spec.model.as_deref()).await?;
         let data = if let Some(id) = &spec.resume {
             let endpoint = format!("/api/session/{}", valid_id(id)?);
             let raw = tokio::fs::read(&checkpoint)
@@ -1115,7 +1166,7 @@ pub(super) async fn query(
     tokio::time::timeout(timeout, async {
         let (mut proc, api) = Api::start(exe, cwd, env).await?;
         let result = async {
-            let models = api.models().await?;
+            let models = api.models(configured_model).await?;
             if models.is_empty() {
                 return Ok(Catalog::default());
             }
@@ -1169,59 +1220,118 @@ pub(super) async fn query(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn only_model_readiness_retries_service_unavailable() {
+    async fn mock_api(
+        replies: Vec<(&'static str, u16, Value)>,
+    ) -> (Api, tokio::task::JoinHandle<()>) {
         use tokio::{io::AsyncWriteExt, net::TcpListener};
 
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = Api {
+            client: Client::builder().no_proxy().build().unwrap(),
+            url: Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap(),
+            password: "fixture".into(),
+            cwd: ".".into(),
+        };
+        let server = tokio::spawn(async move {
+            for (path, status, body) in replies {
+                let (mut stream, _) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut headers = BufReader::new(&mut stream).lines();
+                let request = headers.next_line().await.unwrap().unwrap();
+                assert!(request.starts_with(&format!("GET {path}?")), "{request}");
+                while headers
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .is_some_and(|s| !s.is_empty())
+                {}
+                let body = body.to_string();
+                let reply = format!(
+                    "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        (api, server)
+    }
+
+    #[tokio::test]
+    async fn only_model_readiness_retries_service_unavailable() {
         for (path, statuses) in [
             ("/api/model", vec![503, 200]),
             ("/api/model", vec![503, 503, 503]),
             ("/api/model", vec![403]),
             ("/api/agent", vec![503]),
         ] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-            let api = Api {
-                client: Client::builder().no_proxy().build().unwrap(),
-                url,
-                password: "fixture".into(),
-                cwd: ".".into(),
-            };
             let expected = *statuses.last().unwrap();
-            let server = tokio::spawn(async move {
-                for status in statuses {
-                    let (mut stream, _) = listener.accept().await.unwrap();
-                    let mut headers = BufReader::new(&mut stream).lines();
-                    while headers
-                        .next_line()
-                        .await
-                        .unwrap()
-                        .is_some_and(|s| !s.is_empty())
-                    {}
-                    let body = r#"{"data":[]}"#;
-                    let reply = format!(
-                        "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-                        body.len()
-                    );
-                    stream.write_all(reply.as_bytes()).await.unwrap();
-                }
-            });
-            tokio::time::timeout(Duration::from_secs(5), async {
-                let reply = api.get(path).await;
-                if expected == 200 {
-                    assert_eq!(reply.unwrap(), json!([]));
-                } else {
-                    assert!(
-                        reply
-                            .unwrap_err()
-                            .to_string()
-                            .contains(&format!("returned {expected}"))
-                    );
-                }
-                server.await.unwrap();
-            })
-            .await
-            .unwrap();
+            let (api, server) = mock_api(
+                statuses
+                    .into_iter()
+                    .map(|status| (path, status, json!({"data":[]})))
+                    .collect(),
+            )
+            .await;
+            let reply = api.get(path).await;
+            if expected == 200 {
+                assert_eq!(reply.unwrap(), json!([]));
+            } else {
+                assert!(
+                    reply
+                        .unwrap_err()
+                        .to_string()
+                        .contains(&format!("returned {expected}"))
+                );
+            }
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn models_wait_for_project_registration_and_an_explicit_model() {
+        let empty = json!({"data":[]});
+        let project = json!({"data":[{"id":"project","state":{"status":"active"}}]});
+        let other = json!({"providerID":"fixture","id":"other"});
+        let target = json!({"providerID":"fixture","id":"wanted"});
+        for (version, requested, replies, expected) in [
+            (
+                "2.3.2",
+                None,
+                vec![
+                    ("/api/model", 503, empty.clone()),
+                    ("/api/model", 200, empty.clone()),
+                ],
+                vec![],
+            ),
+            (
+                "2.4.3",
+                None,
+                vec![
+                    ("/api/plugin", 200, project.clone()),
+                    ("/api/model", 200, empty.clone()),
+                ],
+                vec![],
+            ),
+            (
+                "2.4.3",
+                Some("fixture/wanted"),
+                vec![
+                    ("/api/plugin", 200, empty),
+                    ("/api/plugin", 200, project),
+                    ("/api/model", 200, json!({"data":[other]})),
+                    ("/api/model", 200, json!({"data":[other, target]})),
+                ],
+                vec![other, target],
+            ),
+        ] {
+            let mut requests = vec![("/api/info", 200, json!({"version":version}))];
+            requests.extend(replies);
+            let (api, server) = mock_api(requests).await;
+            assert_eq!(api.models(requested).await.unwrap(), expected);
+            server.await.unwrap();
         }
     }
 
