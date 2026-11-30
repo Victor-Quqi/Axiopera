@@ -17,6 +17,8 @@ use crate::ipc::Agent;
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Catalog {
     pub models: Vec<Model>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     /// The catalog's own default: Claude's account default, Codex's backend default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
@@ -235,6 +237,10 @@ impl Catalog {
                 catalog.models.iter(),
                 if all { usize::MAX } else { LIMIT },
             )
+        };
+        let body = match &self.warning {
+            Some(warning) => format!("Warning: {warning}\n{body}"),
+            None => body,
         };
         (self.with_header(body), catalog)
     }
@@ -1083,6 +1089,7 @@ mod tests {
             native_effort: Some("xhigh".into()),
             configured_model: Some("custom".into()),
             configured_effort: None,
+            warning: None,
         };
         // A configured model may take another default effort: none is named.
         assert_eq!(
@@ -1125,6 +1132,7 @@ mod tests {
             native_effort: Some("low".into()),
             configured_model: Some("configured".into()),
             configured_effort: Some("medium".into()),
+            warning: None,
         }
     }
 

@@ -680,6 +680,11 @@ async fn model_error(d: &Daemon, id: &str, error: String) -> String {
             .ok(),
         None => None,
     };
+    // Pi can reject a CLI model before its RPC extension can report a broken models.json.
+    let error = match catalog.as_ref().and_then(|c| c.warning.as_deref()) {
+        Some(warning) if !error.contains(warning) => format!("{warning}. {error}"),
+        _ => error,
+    };
     match catalog {
         Some(catalog) if !catalog.models.is_empty() => format!(
             "{error}\n\n{}:\n{}",

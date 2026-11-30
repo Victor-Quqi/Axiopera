@@ -12,6 +12,9 @@ export default function (pi) {
         const [major, minor] = VERSION.split(".").map(Number);
         ctx.ui.setStatus("axiopera-profile", JSON.stringify({ dir: resolve(getAgentDir()), agent_dir_flag: major > 1 || major === 1 && minor >= 7 }));
       }
+      // Parser errors can quote models.json contents, including credentials.
+      const issue = /^(Failed to parse models\.json|Invalid models\.json schema|Failed to load models\.json):/.exec(ctx.modelRegistry.getError() ?? "");
+      if (issue) ctx.ui.setStatus("axiopera-model-warning", issue[1]);
       let loaded;
       const settings = () => loaded ??= SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
       await select(pi, ctx, options, settings);

@@ -51,6 +51,7 @@ struct State {
     catalog_status: Option<String>,
     configured_effort: Option<String>,
     profile: Option<PiProfile>,
+    model_warning: Option<String>,
     ready: bool,
     active: bool,
     inputs: Inputs,
@@ -144,6 +145,10 @@ impl Pi {
             file: Some(file.into()),
         });
         let model = model_id(&state["model"]);
+        if let Some(warning) = pi.state.lock().unwrap().model_warning.as_ref() {
+            ensure!(model.is_some(), "{warning}; no models available in Pi");
+            let _ = pi.events.send(AgentEvent::Notice(warning.clone()));
+        }
         ensure!(
             model.is_some(),
             "No models available in Pi; configure a provider with a model and credentials"
@@ -197,9 +202,11 @@ impl Pi {
                     let _ =
                         tokio::time::timeout(Duration::from_secs(1), &mut pi.proc.stderr_reader)
                             .await;
-                    if let Some(diagnostic) = pi
-                        .proc
-                        .stderr_tail()
+                    let tail = pi.proc.stderr_tail();
+                    if let Some(warning) = tail.lines().find_map(model_config_warning) {
+                        bail!("{error:#}: {warning}");
+                    }
+                    if let Some(diagnostic) = tail
                         .lines()
                         .rev()
                         .map(str::trim)
@@ -217,7 +224,12 @@ impl Pi {
                 .catalog_status
                 .take()
                 .context("Pi did not load the Axiopera model extension")?;
-            ensure!(status == "ready", "{status}");
+            if status != "ready" {
+                if let Some(warning) = &pi.state.lock().unwrap().model_warning {
+                    bail!("{status}; {warning}");
+                }
+                bail!("{status}");
+            }
             pi.state.lock().unwrap().ready = true;
             return Ok((pi, state));
         }
@@ -299,6 +311,23 @@ impl Pi {
     pub fn in_turn(&self) -> bool {
         self.state.lock().unwrap().active
     }
+}
+
+// The parser can echo the offending JSON. Only carry the recognized diagnostic heading.
+fn model_config_warning(line: &str) -> Option<&'static str> {
+    let line = line.trim().strip_prefix("Warning: ").unwrap_or(line.trim());
+    [
+        "Failed to parse models.json",
+        "Invalid models.json schema",
+        "Failed to load models.json",
+    ]
+    .into_iter()
+    .find(|heading| {
+        line == *heading
+            || line
+                .strip_prefix(heading)
+                .is_some_and(|rest| rest.starts_with(':'))
+    })
 }
 
 fn quote_path(path: &Path) -> String {
@@ -400,6 +429,12 @@ async fn reader(
                     state.lock().unwrap().profile = m["statusText"]
                         .as_str()
                         .and_then(|s| serde_json::from_str(s).ok());
+                }
+                Some("setStatus") if m["statusKey"] == "axiopera-model-warning" => {
+                    state.lock().unwrap().model_warning = m["statusText"]
+                        .as_str()
+                        .and_then(model_config_warning)
+                        .map(str::to_owned);
                 }
                 Some("setStatus") if m["statusKey"] == "axiopera-catalog" => {
                     state.lock().unwrap().catalog_status =
@@ -689,6 +724,7 @@ pub(super) async fn query(
         let configured_effort = pi.state.lock().unwrap().configured_effort.take();
         Ok(Catalog {
             models,
+            warning: pi.state.lock().unwrap().model_warning.take(),
             native_model,
             native_effort,
             configured_effort,
