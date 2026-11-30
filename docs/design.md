@@ -79,6 +79,8 @@ daemon 启动时和连续运行期间每 24 小时自动清理一次。清理任
 
 对需要启动 daemon 的请求，CLI 在连接失败后取得 `launch.lock` 并重试，仍失败才启动 daemon，最多等 5 秒。daemon 取得 `daemon/lock` 的独占锁后才创建 IPC 端点。
 
+`daemon stop` 收到成功回复后等旧进程关闭连接才返回，此时可以立即派发或续接任务。
+
 Windows 上，不在 Job 中就直接分离启动；在 Job 中先尝试 `CREATE_BREAKAWAY_FROM_JOB`，遇到 `ERROR_ACCESS_DENIED` 时通过 PowerShell 的 `Invoke-CimMethod` 调用 WMI。新进程不继承句柄，以免持有宿主的输出管道。Unix 使用 `setsid`，标准输入输出重定向到 `/dev/null`。
 
 连接第一条消息携带协议版本和程序版本。普通任务请求遇到版本不匹配时，空闲 daemon 退出，由客户端重启。有活跃 agent 时返回错误。Pi 扩展的 `watch --if-running` 和 Codex hook 的 `pending` 在版本不匹配时直接返回。daemon 启动时把遗留的 running、queued 任务改为 interrupted。

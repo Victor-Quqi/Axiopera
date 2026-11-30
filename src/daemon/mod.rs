@@ -759,6 +759,7 @@ impl Daemon {
             self.conns.fetch_sub(1, Ordering::SeqCst);
             *keeps_alive = false;
         }
+        let stop = matches!(env.request, Request::Stop { .. });
         // Clients send nothing after the request, so a read only returns once they are gone.
         // Commands that block indefinitely stop then; the others run to completion.
         let result = if matches!(
@@ -772,7 +773,6 @@ impl Daemon {
         } else {
             Some(self.dispatch(env, &mut out).await)
         };
-        // Answer before recording: `daemon stop` may end the process right after the answer.
         let (exit, error, sent) = match result {
             None => (None, None, Ok(())),
             Some(Ok(exit)) => (Some(exit), None, out.done(exit).await),
@@ -789,6 +789,14 @@ impl Daemon {
             }
         };
         self.record(entry, exit, error, out.bytes);
+        if stop && exit == Some(ipc::exit::OK) {
+            self.shutdown.notify_one();
+            // A stop client waits for EOF. Keep its connection open until the process exits
+            // or the client disconnects, so the next command can start a fresh daemon.
+            if sent.is_ok() {
+                let _ = reader.read::<Value>().await;
+            }
+        }
         Ok(sent?)
     }
 
@@ -924,7 +932,6 @@ impl Daemon {
                     );
                 }
                 out.text("stopping", Value::Null).await?;
-                self.shutdown.notify_one();
                 Ok(ipc::exit::OK)
             }
             Request::Spawn(spawn) => {

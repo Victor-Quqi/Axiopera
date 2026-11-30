@@ -132,7 +132,14 @@ impl Client {
         while let Some(reply) = reader.read::<Reply>().await? {
             match reply {
                 Reply::Out { text, data } => sink(Line::Out { text, data }),
-                Reply::Done { exit } => return Ok(Some(exit)),
+                Reply::Done { exit } => {
+                    if exit == ipc::exit::OK && matches!(envelope.request, Request::Stop { .. }) {
+                        tokio::time::timeout(Duration::from_secs(15), reader.read::<Reply>())
+                            .await
+                            .context("timed out waiting for the daemon to exit")??;
+                    }
+                    return Ok(Some(exit));
+                }
                 Reply::Error {
                     code: ErrorCode::Version,
                     ..
