@@ -295,7 +295,7 @@ def host(f):
     print("Pi TUI: ordinary turn, cold spawn, resumed send/reply, idle/busy inbox, reload and bare wait passed")
 
 
-PACKAGES = {"nico": "pi-subagents@0.89.2", "tintin": "@tintinweb/pi-subagents@0.26.2"}
+PACKAGES = {"nico": "pi-subagents@0.90.0", "tintin": "@tintinweb/pi-subagents@0.26.3"}
 
 
 def subagent_receipts(f):

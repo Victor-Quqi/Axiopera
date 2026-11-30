@@ -138,7 +138,9 @@ def failed_task(f, options, error):
     f.run([AXIOPERA, "wait", task_id, "--timeout", "20s"])
     status = json.loads(f.run([AXIOPERA, "--json", "status", task_id]))["data"][0]
     assert status["status"] == "failed"
-    assert error in f.run([AXIOPERA, "log", task_id])
+    log = f.run([AXIOPERA, "log", task_id])
+    assert error in log, log[-500:]
+    return log
 
 
 def empty_catalog(f):
@@ -159,6 +161,48 @@ def empty_catalog(f):
         assert listing["text"] == "No models returned."
         print("empty catalog:", listing["text"].replace("\n", " | "), flush=True)
         failed_task(f, [], "No models available")
+    finally:
+        f.run([AXIOPERA, "daemon", "stop", "--force"])
+
+
+def invalid_config(f):
+    f.env["PI_OFFLINE"] = "1"
+    home = Path(f.env["AXIOPERA_HOME"])
+    home.mkdir()
+    (home / "config.toml").write_text(f"[agents.pi]\npath = {json.dumps(str(f.pi))}\n", encoding="utf-8")
+    config = f.agent / "models.json"
+    marker = "synthetic-sensitive-model-value"
+    try:
+        for contents, warning in ((marker, "Failed to parse models.json"),
+                                  (json.dumps({"providers": {"bad": {"models": marker}}}), "Invalid models.json schema")):
+            config.write_text(contents, encoding="utf-8")
+            listing = json.loads(f.run([AXIOPERA, "--json", "models", "pi"]))
+            assert listing["data"]["warning"] == warning and warning in listing["text"]
+            assert not listing["data"]["models"] and marker not in str(listing)
+            for options in ([], ["--model", "bad/missing"], ["--model", "missing"]):
+                assert marker not in failed_task(f, options, warning)
+            f.run([AXIOPERA, "daemon", "stop", "--force"])
+        with f.model(lambda _: "working-provider") as url:
+            config.write_text(marker, encoding="utf-8")
+            extensions = f.agent / "extensions"
+            extensions.mkdir()
+            (extensions / "fallback.ts").write_text('export default pi => pi.registerProvider("backup", ' + json.dumps({
+                "baseUrl": url, "api": "openai-completions", "apiKey": "fixture",
+                "models": [{"id": "working", "name": "Working", "reasoning": False, "input": ["text"],
+                            "contextWindow": 10000, "maxTokens": 200,
+                            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}],
+            }) + ');', encoding="utf-8")
+            listing = json.loads(f.run([AXIOPERA, "--json", "models", "pi"]))
+            assert listing["data"]["warning"] == "Failed to parse models.json"
+            assert any(m["id"] == "backup/working" for m in listing["data"]["models"])
+            task = json.loads(f.run([AXIOPERA, "--json", "spawn", "pi", "--tier", "full",
+                                     "--model", "backup/working", "probe"]))["data"]["task"]
+            wait_until(lambda: json.loads(f.run([AXIOPERA, "--json", "status", task]))["data"][0]["status"] == "idle",
+                       "valid fallback model did not finish")
+            log = f.run([AXIOPERA, "log", task])
+            assert "Failed to parse models.json" in log and marker not in log
+            assert "working-provider" in f.run([AXIOPERA, "result", task, "--force"])
+        print("models.json: parse and schema warnings, empty catalog, failed tasks and usable fallback passed")
     finally:
         f.run([AXIOPERA, "daemon", "stop", "--force"])
 
@@ -280,3 +324,4 @@ if __name__ == "__main__":
         pi = Path(sys.argv[1]).resolve(strict=True)
         exercise(Fixture(Path(scratch) / "configured", pi))
         empty_catalog(Fixture(Path(scratch) / "empty", pi))
+        invalid_config(Fixture(Path(scratch) / "invalid", pi))
