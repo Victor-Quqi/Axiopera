@@ -31,7 +31,7 @@ def until(check, message):
     raise TimeoutError(message)
 
 
-def native_catalog(opencode, cwd, env):
+def native_catalog(opencode, cwd, env, plugin=None):
     auth = base64.b64encode(b"opencode:probe").decode()
     http = build_opener(ProxyHandler({}))
     with subprocess.Popen(
@@ -49,7 +49,9 @@ def native_catalog(opencode, cwd, env):
                 with http.open(Request(url, headers={"Authorization": "Basic " + auth}), timeout=15) as response:
                     return json.load(response)["data"]
 
-            # The agent endpoint can expose built-ins before the project agents have registered.
+            inventory = until(lambda: get("/api/plugin"), "native project plugins did not load")
+            if plugin:
+                assert any(p.get("id") == plugin and p["state"]["status"] == "active" for p in inventory), plugin
             for attempt in range(3):
                 try:
                     models = get("/api/model")
@@ -113,24 +115,25 @@ def exercise(root, opencode, axiopera):
     def saved():
         return json.loads(preferences.read_text(encoding="utf-8")) if preferences.exists() else {}
 
-    def tui(pick=None, cycle=False):
+    def tui(pick=None, current_model=False):
         pty = Pty([str(opencode), "--standalone", "--auto"], cwd, env)
         try:
             until(lambda: any(m in pty.screen.lower() for m in ("alpha", "beta", "gamma")), "TUI model missing")
             if pick:
                 model, variant = pick
-                if cycle:
-                    # The primary agent already selects beta/low. Ctrl+T switches its variant to high.
-                    until(lambda: model in pty.screen.lower(), "primary model not shown")
-                    time.sleep(.5)
-                    pty.write("\x14")
+                if current_model:
+                    pty.type("/variants")
                 else:
                     pty.type("/models")
                     until(lambda: "gamma" in pty.screen.lower(), "model picker did not open")
                     pty.type(model)
                     until(lambda: (saved().get("recent") or [{}])[0].get("modelID") == model, "model not saved")
-                    time.sleep(.5)
-                    pty.type(variant)
+                until(lambda: "selectvariant" in "".join(pty.screen.lower().split()), "variant picker did not open")
+                # The picker lists Default, low, high and may hide its text filter.
+                for _ in range(1 if current_model else 2):
+                    pty.write("\x1b[B")
+                    time.sleep(.15)
+                pty.write("\r")
                 until(lambda: saved().get("variant", {}).get("fixture/" + model) == variant,
                       "variant not saved")
                 return
@@ -181,7 +184,7 @@ def exercise(root, opencode, axiopera):
                                    "description": "Fixture agent", "model": "fixture/beta#low", "prompt": focus_marker}})
                 (cwd / "opencode.json").write_text(json.dumps(project), encoding="utf-8")
                 if case in ("saved", "saved-variant"):
-                    tui(pick=expected, cycle=case == "saved-variant")
+                    tui(pick=expected, current_model=case == "saved-variant")
                 native = tui()
                 compare(case + " fresh TUI", native, expected)
                 rows, api_default, primary = native_catalog(opencode, cwd, env)
@@ -226,6 +229,23 @@ def exercise(root, opencode, axiopera):
                     "Without --model, spawns use fixture/alpha, effort high (Axiopera config).")
             check_task("configured", model="alpha", effort="high")
             check_task("override-config", "--model", "fixture/beta", "--effort", "low", model="beta", effort="low")
+
+            # Built-in models can appear while the project plugin batch is still activating.
+            plugins = cwd / ".opencode/plugins"
+            plugins.mkdir(parents=True)
+            (plugins / "delay.ts").write_text(
+                'export default { id: "fixture-delay", async setup() { await Bun.sleep(1800) } }',
+                encoding="utf-8")
+            cli("daemon", "stop", "--force", raw=True)
+            rows, _, agent = native_catalog(opencode, cwd, env, plugin="fixture-delay")
+            compare("delayed native primary", agent["id"], "focus")
+            expected_ids = {row["providerID"] + "/" + row["id"] for row in rows}
+            compare("delayed project catalog", {m["id"] for m in cli("models", "opencode")["models"]}, expected_ids)
+            check_task("delayed-primary", "--model", "fixture/gamma", tier="read", model="gamma", effort="high")
+            missing = cli("spawn", "opencode", "--tier", "full", "--model", "fixture/missing", "missing model")["task"]
+            cli("wait", missing, "--timeout", "30s", raw=True)
+            compare("missing model status", cli("status", missing)[0]["status"], "failed")
+            compare("missing model error", "unknown model fixture/missing" in cli("log", missing, raw=True), True)
         finally:
             cli("daemon", "stop", "--force", raw=True)
             server.shutdown()

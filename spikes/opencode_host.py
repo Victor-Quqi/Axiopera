@@ -52,6 +52,9 @@ def run(root, opencode, axiopera, busy):
             "for _ in range(600):\n    if Path('release-tool').exists(): break\n    time.sleep(.1)\n"
             "print('busy-finished')\n", encoding="utf-8")
 
+    def wait_completed(text):
+        return 'command="axiopera wait sample"' in text and 'state="completed"' in text
+
     def respond(req):
         nonlocal reply
         messages = req["messages"]
@@ -89,7 +92,7 @@ def run(root, opencode, axiopera, busy):
                     reply = f"axiopera reply {question[1]} RUN-OC-ANSWER"
                     return {"command": reply}
             followup = users.rsplit("RUN-OC-FOLLOWUP", 1)[-1]
-            if 'command="axiopera wait sample"' in followup:
+            if wait_completed(followup):
                 assert "axiopera inbox" in followup, followup
                 return {"command": "axiopera inbox sample"}
             if last["role"] == "tool":
@@ -104,18 +107,17 @@ def run(root, opencode, axiopera, busy):
             check_receipt(receipt["text"])
             return {"command": "axiopera wait sample", "background": True}
         assert "moved to the background" in outputs[1], outputs[1]
-        if '<shell id="' not in users:
+        notice = next((str(m["content"]) for m in reversed(messages)
+                       if m["role"] == "user" and wait_completed(str(m["content"]))), None)
+        if notice is None:
             if busy:
                 assert len(outputs) == 2, "background notice missing at the next tool boundary"
                 return {"command": ("python" if os.name == "nt" else "python3") + " busy.py"}
             return "Parent waiting"
-        assert 'state="completed"' in users and 'command="axiopera wait sample"' in users, users[-600:]
         if busy:
             assert "busy-finished" in outputs[2], outputs[2]
         if len(outputs) == (3 if busy else 2):
-            notice = next(m["content"] for m in reversed(messages)
-                          if m["role"] == "user" and '<shell id="' in str(m["content"]))
-            assert "axiopera inbox" in str(notice), notice
+            assert "axiopera inbox" in notice, notice
             return {"command": "axiopera inbox sample"}
         assert "child-return-9127" in outputs[-1], outputs[-1]
         got.set()
@@ -154,9 +156,9 @@ def run(root, opencode, axiopera, busy):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"model": MODEL, "provider": {"fixture": {
-            "npm": "@ai-sdk/openai-compatible", "name": "Fixture", "models": {"probe": {"name": "Fixture"}},
+            "npm": "@ai-sdk/openai-compatible", "name": "Fixture", "models": {"probe": {"name": "Inbox probe"}},
             "options": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "local-fixture"}}}})
-        tui = Pty([str(opencode), "--standalone", "--auto", "--prompt", "RUN-OC-HOST"], cwd, env)
+        tui = Pty([str(opencode), "--standalone", "--auto"], cwd, env)
         try:
             def until(test, why):
                 deadline = time.monotonic() + 50
@@ -173,6 +175,8 @@ def run(root, opencode, axiopera, busy):
                 with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
                     return db.execute(query).fetchone() is not None
 
+            until(lambda: "inbox probe" in tui.screen.lower(), "TUI must show the fixture model")
+            tui.type("RUN-OC-HOST")
             until(child.is_set, "managed child must reach the model")
             if busy:
                 until((cwd / "busy-started").is_file, "host must enter the foreground tool")
