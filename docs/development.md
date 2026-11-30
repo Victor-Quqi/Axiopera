@@ -9,7 +9,7 @@
 | `src/daemon/mod.rs`、`task.rs` | 请求处理、任务调度、轮次驱动和宿主收件回执 |
 | `src/daemon/push.rs`、`delivery.rs`、`render.rs` | Codex 推送、收件内容和输出格式 |
 | `src/agent/` | 原生 CLI 协议适配 |
-| `src/mcp.rs` | 子 agent 的通信工具、read 档工作区目录工具和 Codex 插件 hook |
+| `src/mcp.rs`、`src/mcp/search.rs` | 子 agent 通信、read 档工作区列表与搜索、Codex 插件 hook |
 | `src/plugin.rs` | Codex 插件卸载后的清理 |
 | `src/skill.rs` | 内置 skill 的安装 |
 | `plugins/axiopera/`、`.agents/plugins/` | skill、Codex 插件和 marketplace |

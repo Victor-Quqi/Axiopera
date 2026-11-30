@@ -18,8 +18,8 @@ OpenCode 原生后台 shell 的完成通知携带命令输出。[宿主探针](.
 |---|---|---|
 | 新建 ACP 会话可能忽略交互终端保存的模型和强度。 | 直接启动 AGY 与原生 ACP，在同一目录、同一终端偏好下新建会话，两者都选中相同模型及强度；更换偏好后再测一次。另在新进程中续接旧会话，核对其保留此前实际使用的模型和强度。 | 去掉[适配器](../src/agent/agy.rs)和[模型查询](../src/agent/models.rs)中对终端偏好的匹配与应用，保留显式覆盖。跨进程续接也通过后，可移除续接时重设模型和强度的逻辑。 |
 | ACP 会为个人禁令明确禁止的命令请求审批。上游 [#798](https://github.com/google-antigravity/antigravity-cli/issues/798) 跟踪相关的路径规则与优先级问题。 | 同一条命令禁令在 `agy -p` 和 ACP 的适用权限档位都直接拒绝操作。 | 更新[权限说明](backends.md#权限)和发版提醒。 |
-| 自定义 agent 的新会话首轮缺少客户端提供的 MCP 工具。相关上游工单见 [#1603](https://github.com/google-antigravity/antigravity-cli/issues/1603)。 | 在默认共享 ACP 进程中新建 read 任务，省去紧接着的 `session/resume`，首轮仍能实际调用 Axiopera 的 `answers`。 | 去掉[新建会话](../src/agent/agy.rs)后的额外 resume，保留已有会话的正常续接。 |
-| 自定义只读 agent 即使在工具列表中声明 `list_dir` 和 `find_by_name`，模型仍拿不到这两个工具。 | 在关闭 shell 和任务目录 MCP 的只读会话中，让模型自行找到嵌套目录里一个事先未知的文件名，并读出内容。 | 通过后改用原生工具，移除 Axiopera 的 `list_directory`。 |
+| 自定义 agent 的新会话首轮缺少客户端提供的 MCP 工具。[上游 #1603](https://github.com/google-antigravity/antigravity-cli/issues/1603) | 使用旧版专用 read agent 新建会话，首轮能直接调用 Axiopera 的 `answers`。 | 去掉专用 agent 新建后的额外 `session/resume`。1.5.20 的默认 agent 已通过。 |
+| 1.5.20 默认 agent 缺少原生文件名和正文搜索工具。 | 在关闭 shell 和 Axiopera 工作区工具的只读任务中，按文件名及正文分别找出未知的嵌套文件。 | 通过后改用原生工具。 |
 | 续接会话沿用创建时的工具列表。上游是否支持更换列表待确认。 | 同一会话 read → work 后能写文件，work → read 后只有只读和任务通信工具；两次切换都保留原会话历史。 | 解除 [`send --tier` 的限制](../src/daemon/mod.rs)，更新 guide 和权限说明。 |
 | 1.5.15 仍需单独载入子会话才能收到审批。自 1.5.16 起，父会话收到的 `toolCallId` 带有发起操作的子会话 ID。[版本对照](verification.md#agy-新版-acp-的最低版本) | 同时派两个子任务，批准延时命令，拒绝另一个。核对审批归属、文件写入和 `wait` 的结束时间。 | [适配器](../src/agent/agy.rs) 在 1.5.16 起使用父会话审批和原生轮末。Axiopera 0.6.0 起移除旧版专用的子会话发现、载入和收尾逻辑。 |
 

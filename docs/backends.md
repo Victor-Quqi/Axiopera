@@ -11,7 +11,7 @@
 | Claude Code | `default`，移除 Edit、Write、NotebookEdit、Agent，通过 stdio 接审批 | `auto` | `bypassPermissions` |
 | Codex | `read-only`，`never`，reviewer 为 `user` | `workspace-write`，`on-request`，reviewer 为 `auto_review` | `danger-full-access`，`on-request`，reviewer 为 `user` |
 | Grok Build | ask 模式，移除写入、子 agent、工作流、定时任务、媒体生成和 MCP 入口 | `autoMode:true`、`yoloMode:false` | `yoloMode:true` |
-| Antigravity CLI | 任务专用 agent，使用原生 `read_file` 和 Axiopera 的 `list_directory`、`ask`、`tell`、`answers` | 原生 `--sandbox` 和 `auto` 模式 | 原生 `--dangerously-skip-permissions` |
+| Antigravity CLI | 1.5.20 起，新任务使用默认 agent，允许读文件、搜网页、搜索工作区、列目录和 Axiopera 任务通信 | 原生 `--sandbox` 和 `auto` 模式 | 原生 `--dangerously-skip-permissions` |
 | Pi | 不支持 | 不支持 | Pi RPC，沿用本机工具和扩展 |
 | OpenCode v2 | 原生 read、glob、grep 和 Axiopera MCP 通信、目录工具 | 不支持 | 原生主 agent，使用其权限和项目规则，单次审批转给调用方 |
 
@@ -70,7 +70,7 @@ Codex 不再等待某个请求的应答时发出 `serverRequest/resolved`，应�
 
 后端自己拒绝且没有请求批准的操作，按原生错误返回给子 agent。适配器通过 Claude 的 `permission_denials`、Codex 的 auto-review 结果、Grok 工具错误中的 `Auto mode blocked this action` 识别并记录。
 
-AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP。read 的 agent 定义保存在 Axiopera 任务目录。AGY 1.5.16 起，父会话转发原生子 agent 的审批，`toolCallId` 的前缀标明子会话。父轮等子任务和普通后台命令结束后返回。旧版仍从父会话记录发现子会话，核对发送者后单独载入，并通过会话记录跟踪后台任务收尾。
+AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP。1.5.20 起，新建 read 任务通过任务目录里的 `PreToolUse` hook 放行指定工具。模型仍可能看到写工具和第三方 MCP 工具，调用时会被拒绝。更早的 AGY 和由旧版 Axiopera 创建的只读会话沿用专用 agent。AGY 1.5.16 起，父会话转发原生子 agent 的审批，`toolCallId` 的前缀标明子会话。父轮等子任务和普通后台命令结束后返回。旧版仍从父会话记录发现子会话，核对发送者后单独载入，并通过会话记录跟踪后台任务收尾。
 
 ## 可执行文件与配置继承
 
@@ -84,9 +84,9 @@ AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP�
 
 ## 模型查询
 
-Pi 和 OpenCode 的模型 ID 都使用 `provider/model`。Pi 从 RPC 读取模型和思考档位，在托管进程中等待支持动态发现的 provider 刷新目录，最终选择取自 `get_state`。启动时这条请求最终失败，错误会从标准错误中提取可识别的模型选择诊断。OpenCode 拒绝已禁用的模型时会给出完整 ID。
+Pi 和 OpenCode 的模型 ID 都使用 `provider/model`。Pi 从 RPC 读取模型和思考档位，在托管进程中等待支持动态发现的 provider 刷新目录，最终选择取自 `get_state`。`models.json` 读取失败、JSON 语法有误或字段不符合 schema 时，模型查询和任务日志显示错误类别，其他可用模型仍可派发。RPC 启动失败时，错误会从标准错误中提取可识别的模型选择诊断。OpenCode 拒绝已禁用的模型时会给出完整 ID。
 
-OpenCode 在项目插件就绪后读取目录。新会话依次考虑主 agent 指定的模型、项目模型、TUI 最近使用的模型和目录中的可用模型。所选模型的 variant 优先取 TUI 为它保存的值，再取主 agent 或项目为该模型指定的值。显式 `--effort` 优先，`--effort default` 可清除本次派发的 variant。OpenCode 在建会话时保存模型与 variant，续接使用该会话的选择。[默认值的实测对照](verification.md#pi-与-opencode-的模型和任务显示)
+OpenCode 2.4 系列冷启动时可能先列出内置模型，Axiopera 等待项目插件清单发布，再选取主 agent 和模型。显式模型暂缺时会限时复查。新会话依次考虑主 agent 指定的模型、项目模型、TUI 最近使用的模型和目录中的可用模型。所选模型的 variant 优先取 TUI 为它保存的值，再取主 agent 或项目为该模型指定的值。显式 `--effort` 优先，`--effort default` 可清除本次派发的 variant。OpenCode 在建会话时保存模型与 variant，续接使用该会话的选择。[默认值的实测对照](verification.md#pi-与-opencode-的模型和任务显示)
 
 AGY 1.5.11 的 `agy acp` 新会话和交互终端可能使用不同的默认模型与强度。新任务只取终端设置 `~/.gemini/antigravity-cli/settings.json` 的 `model` 字段，在当前 ACP 返回的 `availableModels` 中匹配标签或 ID，通过 `session/set_model` 选中包含强度的组合。终端偏好缺失、匹配不到唯一选项或被 ACP 拒绝时，派发和查询均沿用 ACP 默认值，显式指定的模型和强度仍按请求设置。`axiopera models agy` 先记录默认值，再在同一个临时会话中逐个选择模型，读取各自的 `thought_level` 菜单。查询结束后关闭会话，全程不发送提示词。AGY 跨进程续接时可能恢复成 ACP 的默认值，适配器会重新应用任务记录中上次实际使用的模型和强度。
 
@@ -101,6 +101,8 @@ Claude 查询使用 `--no-session-persistence`，通过单次参数关闭 hook �
 ## 会话与消息
 
 Pi 用 RPC 的 `prompt` 开轮，运行中追加消息用 `streamingBehavior:"steer"`。取消时清空待投队列并中断执行。原生会话 ID 和 JSONL 路径取自 `get_state`。托管 Pi 根据两款[已验证的 subagent 插件](verification.md#依据)返回的任务 ID 和完成消息跟踪后台工作，保留进程并记录插件唤醒后的下一轮。
+
+Pi 任务冷续接时沿用上次的自定义配置目录，调用方可显式指定新目录。`detach` 通过实际会话文件接管，Pi 1.7 起使用 `--agent-dir` 指向当前配置目录，更早版本使用 `PI_CODING_AGENT_DIR`。
 
 OpenCode v2 每项任务使用带随机密码的本机私有服务。首次提示前订阅 `/api/event`，随后按会话 ID 处理事件。轮中消息以独立 ID 入队，后端将其投递并开启模型步骤时确认已读。原生 shell 的 `OPENCODE_SESSION_ID` 和 MCP 调用的 `ai.opencode/sessionID` 用于区分主会话与原生子会话。后台子任务或 shell 仍在运行时保留服务。
 

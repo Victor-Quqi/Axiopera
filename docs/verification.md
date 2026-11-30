@@ -11,7 +11,9 @@
 | Windows 11 | [个人命令禁令、AGY 派发与宿主收件](#antigravity-cli-1511) | Antigravity CLI 1.5.7、1.5.11 |
 | Windows 11 | [原生 ACP 等待后台任务、转发子任务审批的版本分界](#agy-新版-acp-的最低版本) | Antigravity CLI 1.5.14、1.5.15、1.5.16 |
 | Windows 11 | [AGY 后台任务、并发审批、文件访问、只读工具与模型续接](#antigravity-cli-1517) | Antigravity CLI 1.5.17 |
+| Windows 11 | [默认 agent 的只读权限、工作区和网页搜索、冷续接](#antigravity-cli-1520) | Antigravity CLI 1.5.20 |
 | Windows 11 | 任务派发、原会话冷续接、宿主 TUI 收件、原生子任务、[模型默认值与 `top` 实际画面](#pi-与-opencode-的模型和任务显示) | Pi 1.6.0、OpenCode 2.3.2 |
+| Windows 11 | [Pi 自定义配置目录的原生接管、模型配置诊断及社区插件后台子任务](#pi) | Pi 1.6.0、1.7.0 |
 | Linux，WSL2 Ubuntu 24.04 | 三家原生 Linux CLI 的端到端流程、sandbox 回连、进程组取消和 Codex 宿主推送 | Claude Code 2.1.296、Codex 0.162.1、Grok 1.0.52 |
 | Linux，WSL2 Ubuntu 24.04.4 | Pi full、OpenCode read/full 的工具、轮中追加与续接，两个原生 TUI 的忙闲收件，模型默认值与实际请求 | Pi 1.6.0、OpenCode 2.3.2 |
 | macOS | 有平台实现，真实 agent、sandbox 检测及回连尚未实测 | 未验证 |
@@ -20,7 +22,7 @@
 
 ## 依据
 
-Windows 上，Pi 1.6.0 自带 subagent 示例、`pi-subagents` 0.89.2 和 `@tintinweb/pi-subagents` 0.26.2 的子进程各有自己的 Pi 会话 ID。两个社区插件在父轮结束后继续处理后台子任务，Axiopera 保留进程，记录插件唤醒的后续轮次。`pi-subagents` 的 delegate 按回执在前台等待并取回自己派发的结果。父 TUI 随后派发任务，扩展仍会提醒，父 TUI 只取回自己的结果。Linux 上的 Pi 官方 subagent 示例也验证了子会话的前台等待回执。社区插件探针为 `python spikes/pi_extensions.py <pi> subagents`。
+Windows 上，Pi 1.6.0 自带 subagent 示例、`pi-subagents` 0.89.2 和 `@tintinweb/pi-subagents` 0.26.2 的子进程各有自己的 Pi 会话 ID。Pi 1.7.0 搭配两个社区插件的 0.90.0、0.26.3 版也通过了同一探针。两个插件在父轮结束后继续处理后台子任务，Axiopera 保留进程，记录插件唤醒的后续轮次。`pi-subagents` 的 delegate 按回执在前台等待并取回自己派发的结果。父 TUI 随后派发任务，扩展仍会提醒，父 TUI 只取回自己的结果。Linux 上的 Pi 官方 subagent 示例也验证了子会话的前台等待回执。社区插件探针为 `python spikes/pi_extensions.py <pi> subagents`。
 
 `python spikes/pi_extensions.py <pi> host` 在 Windows 和 Linux 的真实 Pi TUI 中覆盖安装、更新、卸载、冷启动首次派发、`send` 和 `reply` 回执、忙闲收件、重载去重，以及卸载后前台等待并取回结果。Windows 上，扩展在线时模型从提醒中读到收件命令。卸载并重载后，模型从前台 `wait` 的输出读到该命令，再单独调用 `inbox`。无关对话没有收到收件指令，也没有启动 daemon。
 
@@ -28,7 +30,7 @@ Windows 上，Pi full 和 OpenCode read/full 使用 `gpt-6.1-terra` 验证文件
 
 `python spikes/pi_rpc.py <pi>` 验证模型目录、权限档位、文件写入、轮中追加、取消和原会话续接。`python spikes/opencode_managed.py <opencode>` 验证 read 的七个工具、full 的单次审批与拒绝、轮中追加和续接。
 
-`python spikes/opencode_host.py <opencode>` 在真实 TUI 中验证后台 `wait` 唤醒空闲宿主、忙时当前前台命令继续执行，以及随后 `inbox` 取回结果。Windows 上，OpenCode 2.3.2 的 `spawn`、`send`、`reply` 回执说明何时等待，模型随后从 shell 完成通知中读到收件命令。`node spikes/pi_watch.mjs` 验证 Pi 监听重连、重放去重、宿主强退回收、daemon 空闲退出后重新发现，以及同一 Pi 会话切换 Axiopera 数据目录后收到首条提醒。
+`python spikes/opencode_host.py <opencode>` 在真实 TUI 中验证后台 `wait` 唤醒空闲宿主、忙时当前前台命令继续执行，以及随后 `inbox` 取回结果。Windows 上，OpenCode 2.3.2 和 2.4.3 的 `spawn`、`send`、`reply` 回执说明何时等待，模型随后从 shell 完成通知中读到收件命令。`node spikes/pi_watch.mjs` 验证 Pi 监听重连、重放去重、宿主强退回收、daemon 空闲退出后重新发现，以及同一 Pi 会话切换 Axiopera 数据目录后收到首条提醒。
 
 下表脚本名均指 `spikes/` 下的探针。
 
@@ -129,11 +131,23 @@ Windows 11，使用临时 AGY 用户目录、工作区和 Axiopera daemon。
 | 模型与冷续接 | 终端分别选中 Hydrogen / Low、Carbon / High 时，同目录新建的原生 ACP 会话均选中 Neon / High。显式选中上述组合或 Orchestrator (Carbon) 并完成一轮后，跨进程原生续接均回到 Neon / High。托管任务继承 Flash / Medium。停止 daemon 并把终端偏好改成 Carbon / High 后，原任务以同一会话 ID 和 Flash / Medium 恢复，凭对话历史返回上轮随机值。 |
 | Orchestrator 角色 | 规划设为 Carbon / Low，执行设为 Hydrogen / Medium，同一文件任务在原生终端的会话记录中分别使用 `gemini-4-carbon-low` 和 `gemini-4-hydrogen-medium`。原生 ACP 和 Axiopera 均完成了文件操作，两者记录的模型名均为 `gemini-pro-orchestrator` 和 `gemini-flash-worker-agy`。这两个名称不足以核实服务端使用的角色模型和强度。 |
 
+## Antigravity CLI 1.5.20
+
+`python spikes/agy_read.py <agy-1.5.20> --legacy-agy <agy-1.5.17>` 验证 read 新建、冷续接、自定义模型报错和版本切换。旧版任务在新版中续接后保留原会话和专用 agent。新版默认 agent 创建的 read 任务在旧版上续接时会提示升级。
+
+Windows 上，新建 read 任务和停止 daemon 后的原会话续接都能读文件、按文件名和正文找到嵌套文件、列目录、取回回答。原生 `search_web` 把查询送到带 Google Search 的模型请求，本机模拟服务返回的来源和摘要均交给主模型。写文件、shell、原生子任务和第三方 MCP 工具的调用均被任务 hook 拒绝。
+
+同一目录和不同目录的两项独立任务并发运行、再同时冷续接，共五组、二十轮。每项任务都从自己的目录读回预设文件名，收件和续接历史与自身匹配。后台任务等待、子任务并发审批一准一拒、取消均能完成收尾。原生会话压缩后追加一轮再用 `compact --undo` 恢复备份，会话 ID 相同，后续模型请求的历史少了追加的那轮。
+
 ## Pi 与 OpenCode 的模型和任务显示
 
 模型探针在隔离的用户目录和项目中启动原生 TUI 和 Axiopera 任务，用本机 HTTP 服务记录模型 ID、推理强度，再与 `models`、`status`、`log` 和 `inbox` 对照。Pi 和 OpenCode 均需显式指定支持的权限档位。省略 `--tier` 和指定 `work` 的四次派发均在创建任务前返回错误。
 
 ### Pi
+
+Windows 上，`pi_rpc.py` 对 Pi 1.6.0 和 1.7.0 均验证了自定义配置目录的冷续接与原生接管。停止 daemon 并清除调用方的 `PI_CODING_AGENT_DIR` 后，任务沿用原目录。随后显式切换到第二个目录并移除旧目录的模型配置，任务仍用同一会话 ID 完成一轮。在新 PowerShell 中执行 `detach` 给出的命令，模型收到原对话历史。两个目录名均含空格、撇号及美元符号。[Pi 1.7.0 变更记录](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/CHANGELOG.md#170)
+
+两版的 `pi_models.py` 用例均覆盖 `models.json` 语法错误和字段类型错误。查询返回错误类别，没有可用模型时，失败任务也显示该类别。另一个扩展注册可用模型时，查询列出该模型，实际派发完成并在日志中记录配置警告。
 
 `python spikes/pi_models.py <pi>` 逐项对照 Pi 1.6.0 原生目录和强度菜单，覆盖普通、自定义和无推理模型。自定义模型的 `max` 档在请求中映射为 `maximum`；无推理模型只列 `off`，请求中省略推理参数。目录查询不发送推理请求。
 
@@ -143,7 +157,7 @@ Windows 和 WSL2 Ubuntu 上均用两个延迟发现模型的 provider 复测，L
 
 ### OpenCode
 
-`python spikes/opencode_models.py <opencode>` 用 OpenCode 2.3.2 保存模型和 variant，再关闭并重开原生 TUI。在 Windows 和 WSL2 Ubuntu 上，以下四组中，TUI、`models opencode` 的派发默认值和 read/full 的实际请求三者一致。表中省略 provider 名 `fixture/`。
+`python spikes/opencode_models.py <opencode>` 保存模型和 variant，再关闭并重开原生 TUI。OpenCode 2.3.2（Windows、WSL2 Ubuntu）和 2.4.3（Windows）均验证了以下四组。TUI、`models opencode` 的派发默认值和 read/full 的实际请求一致。表中省略 provider 名 `fixture/`。
 
 | 项目和终端设置 | 模型 / 强度 |
 |---|---|
@@ -152,7 +166,7 @@ Windows 和 WSL2 Ubuntu 上均用两个延迟发现模型的 provider 复测，L
 | 同上，TUI 为 `beta` 保存 `high` | `beta/high` |
 | 仅在 TUI 最近使用过 `gamma/high` | `gamma/high` |
 
-模型 ID 与原生 `opencode models --standalone` 一致，每个模型的候选强度与服务目录一致。只覆盖模型、只覆盖强度、同时覆盖，以及通过 Axiopera 配置选择模型，均核对了实际请求。项目指定 `focus` 时，read 和 full 的原生会话记录均为 `focus`，请求中带有它的专属系统指令。上游的模型端点会等待项目插件完成注册，此时 agent 列表才包含完整的项目配置。[上游就绪条件](https://github.com/anomalyco/opencode/blob/c0ad18b402eb2827fc1ee71c171b1177b3fc02d1/packages/server/src/location.ts#L36-L50)、[TUI 模型与强度选择](https://github.com/anomalyco/opencode/blob/c0ad18b402eb2827fc1ee71c171b1177b3fc02d1/packages/tui/src/context/local.tsx#L173-L253)
+模型 ID 与原生 `opencode models --standalone` 一致，每个模型的候选强度与服务目录一致。只覆盖模型、只覆盖强度、同时覆盖，以及通过 Axiopera 配置选择模型，均核对了实际请求。项目指定 `focus` 时，read 和 full 的原生会话记录均为 `focus`，请求中带有它的专属系统指令。2.3.2 的模型端点等待项目插件完成注册。Windows 上，2.4.3 的延迟插件激活期间，模型目录先返回空数组或内置模型。项目插件清单发布后，目录只列出夹具模型，显式派发使用指定模型和项目主 agent。项目没有可用模型时，查询返回空目录。[2.4.3 插件清单](https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/plugin.ts)、[2.3.2 模型端点](https://github.com/anomalyco/opencode/blob/c0ad18b402eb2827fc1ee71c171b1177b3fc02d1/packages/server/src/location.ts#L36-L50)、[TUI 模型与强度选择](https://github.com/anomalyco/opencode/blob/c0ad18b402eb2827fc1ee71c171b1177b3fc02d1/packages/tui/src/context/local.tsx#L173-L253)
 
 WSL2 Ubuntu 上将项目默认值改成 `beta/low`，再重启 daemon 续接原任务。新任务保留首轮的 `alpha/high`。用 0.5.1 发布版创建的旧任务保留首轮的 `alpha`，请求和 `status` 均省略强度。两种任务的第二轮都沿用原生会话 ID。
 
