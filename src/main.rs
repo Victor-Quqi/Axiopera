@@ -193,6 +193,8 @@ enum Command {
         #[arg(long, value_enum)]
         host: Option<Agent>,
     },
+    #[command(hide = true)]
+    AgyReadHook,
     /// Serve ask, tell and answers as MCP tools for Codex, AGY and OpenCode sub-agents.
     #[command(hide = true)]
     Mcp {
@@ -302,6 +304,10 @@ fn task_text(words: Vec<String>, file: Option<PathBuf>) -> Result<String> {
 
 fn main() {
     let cli = Cli::parse();
+    if matches!(&cli.command, Command::AgyReadHook) {
+        println!("{}", agent::agy_read_hook(std::io::stdin().lock()));
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -329,6 +335,7 @@ async fn run(cli: Cli) -> Result<i32> {
         None => None,
     };
     let request = match cli.command {
+        Command::AgyReadHook => unreachable!("handled before starting the runtime"),
         Command::Models {
             agent,
             query,

@@ -20,13 +20,142 @@ pub(super) fn initialize() -> Value {
            "clientInfo":{"name":"axiopera","version":env!("CARGO_PKG_VERSION")}})
 }
 
-fn forwards_child_calls(version: &str) -> bool {
+fn at_least(version: &str, minimum: (u64, u64, u64)) -> bool {
     let release = version.split('+').next().unwrap_or(version);
     let parts = release
         .split('.')
         .map(str::parse::<u64>)
         .collect::<Result<Vec<_>, _>>();
-    matches!(parts.as_deref(), Ok([major, minor, patch]) if (*major, *minor, *patch) >= (1, 5, 16))
+    matches!(parts.as_deref(), Ok([major, minor, patch]) if (*major, *minor, *patch) >= minimum)
+}
+
+fn bridge_tool(name: &str, tier: Tier) -> bool {
+    matches!(
+        name,
+        "mcp_axiopera_ask" | "mcp_axiopera_tell" | "mcp_axiopera_answers"
+    ) || (tier == Tier::Read
+        && matches!(
+            name,
+            "mcp_axiopera_list_directory" | "mcp_axiopera_search_workspace"
+        ))
+}
+
+pub(crate) fn read_hook(input: impl std::io::Read) -> Value {
+    #[derive(serde::Deserialize)]
+    struct Call {
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Hook {
+        tool_call: Call,
+    }
+
+    if let Ok(hook) = serde_json::from_reader::<_, Hook>(input) {
+        let name = hook.tool_call.name.as_str();
+        if matches!(name, "read_file" | "search_web") || bridge_tool(name, Tier::Read) {
+            return json!({"decision":"allow"});
+        }
+    }
+    json!({"decision":"deny","reason":super::REFUSED})
+}
+
+const HOOK_EXE: &str = "AXIOPERA_AGY_HOOK_EXE";
+
+fn install_read_hook(profile: &Path) -> Result<()> {
+    let dir = profile.join(".agents");
+    std::fs::create_dir_all(&dir)?;
+    // Expand the trusted executable path as a single argument in AGY's native shell.
+    let command = if cfg!(windows) {
+        r#""%AXIOPERA_AGY_HOOK_EXE%" agy-read-hook"#
+    } else {
+        r#""$AXIOPERA_AGY_HOOK_EXE" agy-read-hook"#
+    };
+    let hooks = json!({"axiopera-read": {"PreToolUse": [
+        {"matcher":".*", "hooks":[{"type":"command","command":command}]}
+    ]}});
+    std::fs::write(dir.join("hooks.json"), hooks.to_string())?;
+    Ok(())
+}
+
+fn legacy_read_agent(profile: &Path, name: &str) -> Result<()> {
+    let dir = profile.join(".agents/agents");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join(format!("{name}.md")),
+        format!(
+            "---\nname: {name}\ndescription: Read-only Axiopera task\ntools: [read_file]\ninheritMcp: false\nmainAgent: true\n---\n"
+        ),
+    )?;
+    Ok(())
+}
+
+struct Connection {
+    proc: Proc,
+    rpc: Rpc,
+    incoming: mpsc::UnboundedReceiver<Incoming>,
+    version: String,
+}
+
+async fn connect(
+    exe: &Path,
+    args: &[String],
+    spec: &StartSpec,
+    env: &[(String, String)],
+) -> Result<Connection> {
+    let (proc, stdout) = Proc::spawn_with(exe, args, &spec.cwd, env, spec.trace.as_deref())?;
+    let (rpc, incoming) = Rpc::start(stdout, proc.stdin.clone());
+    let info = rpc.call("initialize", initialize()).await?;
+    let version = info["agentInfo"]["version"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    Ok(Connection {
+        proc,
+        rpc,
+        incoming,
+        version,
+    })
+}
+
+async fn read_connection(exe: &Path, spec: &StartSpec, task: &Path) -> Result<(Connection, bool)> {
+    let mut args = vec![
+        "acp".into(),
+        "--add-dir".into(),
+        spec.cwd.display().to_string(),
+        "--add-dir".into(),
+    ];
+    let custom = task.join("agy-profile");
+    let name = format!("axiopera-reader-{}", spec.task_id);
+    let definition = custom.join(".agents/agents").join(format!("{name}.md"));
+    let profile = task.join("agy-read-hook");
+    if spec.resume.is_none() || !definition.try_exists()? {
+        install_read_hook(&profile).context("installing AGY task read hook")?;
+        let mut env = spec.env.clone();
+        env.retain(|(k, _)| !k.eq_ignore_ascii_case(HOOK_EXE));
+        let binary = std::env::current_exe()?;
+        env.push((
+            HOOK_EXE.into(),
+            binary
+                .to_str()
+                .context("AGY hook executable path is not UTF-8")?
+                .into(),
+        ));
+        args.push(profile.display().to_string());
+        let connection = connect(exe, &args, spec, &env).await?;
+        if at_least(&connection.version, (1, 5, 20)) {
+            return Ok((connection, false));
+        }
+        // A session created with the default agent cannot resume under the older read policy.
+        anyhow::ensure!(
+            spec.resume.is_none(),
+            "resuming this read task requires AGY 1.5.20 or later"
+        );
+        args.pop();
+    }
+    legacy_read_agent(&custom, &name)?;
+    args.extend([custom.display().to_string(), "--agent".into(), name]);
+    Ok((connect(exe, &args, spec, &spec.env).await?, true))
 }
 
 pub(super) fn option<'a>(reply: &'a Value, id: &str) -> Option<&'a Value> {
@@ -180,41 +309,39 @@ impl Agy {
             .find(|(k, _)| k == paths::HOME_VAR)
             .map(|(_, v)| PathBuf::from(v))
             .context("missing Axiopera home")?;
-        let mut args = vec!["acp".into()];
-        match spec.tier {
+        let (connection, legacy_read) = match spec.tier {
             Tier::Read => {
-                let profile = home.join("tasks").join(&spec.task_id).join("agy-profile");
-                let name = format!("axiopera-reader-{}", spec.task_id);
-                let dir = profile.join(".agents/agents");
-                std::fs::create_dir_all(&dir)?;
-                std::fs::write(
-                    dir.join(format!("{name}.md")),
-                    format!(
-                        "---\nname: {name}\ndescription: Read-only Axiopera task\ntools: [read_file]\ninheritMcp: false\nmainAgent: true\n---\n"
-                    ),
-                )?;
-                args.extend([
-                    "--add-dir".into(),
-                    spec.cwd.display().to_string(),
-                    "--add-dir".into(),
-                    profile.display().to_string(),
-                    "--agent".into(),
-                    name,
-                ]);
+                read_connection(exe, spec, &home.join("tasks").join(&spec.task_id)).await?
             }
-            Tier::Work => args.push("--sandbox".into()),
-            Tier::Full => args.push("--dangerously-skip-permissions".into()),
-        }
-        let (proc, stdout) = Proc::spawn(exe, &args, spec)?;
-        let (rpc, incoming) = Rpc::start(stdout, proc.stdin.clone());
-        let info = rpc.call("initialize", initialize()).await?;
+            Tier::Work | Tier::Full => {
+                let flag = if spec.tier == Tier::Work {
+                    "--sandbox"
+                } else {
+                    "--dangerously-skip-permissions"
+                };
+                (
+                    connect(exe, &["acp".into(), flag.into()], spec, &spec.env).await?,
+                    false,
+                )
+            }
+        };
+        let Connection {
+            proc,
+            rpc,
+            incoming,
+            version,
+        } = connection;
         let mut mcp_args = vec![
             "mcp".to_string(),
             "--caller".into(),
             format!("task:{}", spec.task_id),
         ];
         if spec.tier == Tier::Read {
-            mcp_args.extend(["--list-root".into(), spec.cwd.display().to_string()]);
+            mcp_args.extend([
+                "--list-root".into(),
+                spec.cwd.display().to_string(),
+                "--search-workspace".into(),
+            ]);
         }
         let server = json!({
             "name": "axiopera",
@@ -235,17 +362,26 @@ impl Agy {
             "mcpServers": [server],
             "_meta": {"antigravity": {"systemPrompt": {"append": instructions}}},
         });
-        let session = match &spec.resume {
-            Some(id) => id.clone(),
-            None => rpc.call("session/new", params.clone()).await?["sessionId"]
-                .as_str()
-                .context("AGY returned no session ID")?
-                .to_owned(),
+        let (session, new_session) = match &spec.resume {
+            Some(id) => (id.clone(), None),
+            None => {
+                let new = rpc.call("session/new", params.clone()).await?;
+                let id = new["sessionId"]
+                    .as_str()
+                    .context("AGY returned no session ID")?
+                    .to_owned();
+                (id, Some(new))
+            }
         };
         Uuid::parse_str(&session).context("invalid AGY session ID")?;
-        params["sessionId"] = json!(session);
-        // Re-install session MCP tools on custom agents before the first prompt.
-        let mut reply = rpc.call("session/resume", params).await?;
+        let mut reply = match new_session {
+            Some(new) if !legacy_read && spec.tier == Tier::Read => new,
+            _ => {
+                // A legacy custom agent needs a resume to install session MCP tools.
+                params["sessionId"] = json!(session);
+                rpc.call("session/resume", params).await?
+            }
+        };
         let mut model = spec.model.as_deref();
         if spec.resume.is_none()
             && (model.is_none() || spec.effort.is_none())
@@ -309,9 +445,7 @@ impl Agy {
         let state = Arc::new(Mutex::new(State::default()));
         let driver = Driver {
             rpc: rpc.clone(),
-            legacy_children: !forwards_child_calls(
-                info["agentInfo"]["version"].as_str().unwrap_or(""),
-            ),
+            legacy_children: !at_least(&version, (1, 5, 16)),
             root: session.clone(),
             brain,
             cwd: spec.cwd.clone(),
@@ -742,10 +876,7 @@ impl Driver {
         let allow = choice("allow_once");
         let reject = choice("reject_once");
         let known = self.journals.contains_key(session);
-        let bridge = matches!(
-            name,
-            "mcp_axiopera_ask" | "mcp_axiopera_tell" | "mcp_axiopera_answers"
-        ) || (self.tier == Tier::Read && name == "mcp_axiopera_list_directory");
+        let bridge = bridge_tool(name, self.tier);
         let reply = |option: Option<Value>| match option {
             Some(o) => json!({"outcome":{"outcome":"selected","optionId":o}}),
             None => json!({"outcome":{"outcome":"cancelled"}}),
@@ -946,12 +1077,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn read_hook_rejects_unknown_tools_and_invalid_input() {
+        for input in [
+            "{}",
+            "{",
+            r#"{"toolCall":{"name":null}}"#,
+            r#"{"toolCall":{"name":"mcp_other_read"}}"#,
+        ] {
+            assert_eq!(read_hook(input.as_bytes())["decision"], "deny");
+        }
+        for name in [
+            "read_file",
+            "search_web",
+            "mcp_axiopera_search_workspace",
+            "mcp_axiopera_tell",
+        ] {
+            let input = json!({"toolCall":{"name":name, "args":{"ignored":true}}});
+            assert_eq!(read_hook(input.to_string().as_bytes())["decision"], "allow");
+        }
+    }
+
+    #[test]
     fn child_forwarding_requires_a_known_release() {
         for version in ["1.5.16", "1.5.16+build.2", "1.5.17", "1.10.0", "2.0.0"] {
-            assert!(forwards_child_calls(version), "{version}");
+            assert!(at_least(version, (1, 5, 16)), "{version}");
         }
         for version in ["1.5.9", "1.5.15", "1.5.16-rc.1", "", "unknown"] {
-            assert!(!forwards_child_calls(version), "{version}");
+            assert!(!at_least(version, (1, 5, 16)), "{version}");
         }
     }
 

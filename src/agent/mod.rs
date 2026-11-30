@@ -1,6 +1,7 @@
 //! Native agent processes and the protocols used to drive their sessions.
 
 mod agy;
+pub(crate) use agy::read_hook as agy_read_hook;
 mod claude;
 mod codex;
 pub mod codex_remote;
