@@ -280,7 +280,22 @@ impl Agy {
                         json!({"sessionId":session,"configId":key,"value":value}),
                     )
                     .await
-                    .with_context(|| format!("setting AGY {key} to {value}"))?;
+                    .map_err(|e| {
+                        let absent = key == "model"
+                            && option(&reply, key)
+                                .and_then(|v| v["options"].as_array())
+                                .is_some_and(|rows| !rows.iter().any(|r| r["value"] == value));
+                        if absent
+                            && e.downcast_ref::<RpcError>()
+                                .is_some_and(|r| r.code == -32602)
+                        {
+                            e.context(format!(
+                                "model {value} not found in the current AGY ACP model picker"
+                            ))
+                        } else {
+                            e.context(format!("setting AGY {key} to {value}"))
+                        }
+                    })?;
             }
         }
         settings(&reply, &events);
