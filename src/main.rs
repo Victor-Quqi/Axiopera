@@ -202,6 +202,9 @@ enum Command {
         /// Enable read-only directory listings under the task's workspace root.
         #[arg(long, conflicts_with = "codex_hooks")]
         list_root: Option<PathBuf>,
+        /// Also search workspace filenames and content.
+        #[arg(long, requires = "list_root")]
+        search_workspace: bool,
     },
     /// Manage the background daemon.
     Daemon {
@@ -370,12 +373,14 @@ async fn run(cli: Cli) -> Result<i32> {
         Command::Mcp {
             codex_hooks,
             list_root,
+            search_workspace,
         } => {
             return mcp::serve(
                 client::Client { home, json: false },
                 codex_hooks,
                 caller,
                 list_root.as_deref(),
+                search_workspace,
             )
             .await;
         }

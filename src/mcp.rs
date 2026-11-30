@@ -16,6 +16,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::client::{Client, Line};
 use crate::ipc::Request;
 
+mod search;
+
 /// MCP revisions with the `initialize` handshake, newest first; they do not differ for these
 /// tools. The 2026-07-28 revision drops the handshake for `server/discover`, which Codex does
 /// not use yet.
@@ -28,6 +30,7 @@ pub async fn serve(
     codex_hooks: bool,
     caller: Option<String>,
     list_root: Option<&Path>,
+    search_workspace: bool,
 ) -> Result<i32> {
     let mut reminded = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -52,11 +55,11 @@ pub async fn serve(
             }),
             "ping" => json!({}),
             "tools/list" if codex_hooks => json!({"tools": hook_tools()}),
-            "tools/list" => json!({"tools": tools(list_root.is_some())}),
+            "tools/list" => json!({"tools": tools(list_root.is_some(), search_workspace)}),
             "tools/call" if codex_hooks => hook(&client, params, &mut reminded).await,
             "tools/call" => {
                 let sender = tool_caller(caller.as_deref(), &params["_meta"]);
-                call(&client, sender, params, list_root).await
+                call(&client, sender, params, list_root, search_workspace).await
             }
             other => {
                 let error = json!({"code": -32601, "message": format!("unknown method {other}")});
@@ -83,7 +86,7 @@ async fn reply(stdout: &mut tokio::io::Stdout, msg: Value) -> Result<()> {
     Ok(())
 }
 
-fn tools(list_directory: bool) -> Vec<Value> {
+fn tools(list_directory: bool, search_workspace: bool) -> Vec<Value> {
     let text = |description: &str| json!({"type": "string", "description": description});
     let mut tools = vec![
         json!({
@@ -128,6 +131,18 @@ fn tools(list_directory: bool) -> Vec<Value> {
             "annotations":{"readOnlyHint":true}
         }));
     }
+    if search_workspace {
+        tools.push(json!({
+            "name":"search_workspace",
+            "description":"Find a literal substring in filenames or UTF-8 file contents under the workspace. Skips hidden and ignored files and links. Content search covers files up to 4 MiB. Returns up to 100 matches.",
+            "inputSchema":{"type":"object","properties":{
+                "query":text("Case-sensitive text to find."),
+                "mode":{"type":"string","enum":["filename","content"],"default":"content"},
+                "path":text("Directory to search, relative to the workspace. Defaults to the workspace.")
+            },"required":["query"]},
+            "annotations":{"readOnlyHint":true}
+        }));
+    }
     tools
 }
 
@@ -144,27 +159,7 @@ fn directory_page(root: &Path, arguments: &Value) -> Result<Value> {
     } else {
         serde_json::from_value(arguments.clone())?
     };
-    // Reject foreign absolute paths (including network shares) before touching the filesystem.
-    let canonical_root = root.canonicalize()?;
-    let relative = if path.is_absolute() {
-        path.strip_prefix(root)
-            .or_else(|_| path.strip_prefix(&canonical_root))
-            .map_err(|_| anyhow::anyhow!("directory outside the task workspace"))?
-    } else {
-        &path
-    };
-    ensure!(
-        relative.components().all(|c| matches!(
-            c,
-            std::path::Component::Normal(_) | std::path::Component::CurDir
-        )),
-        "expected a path within the task workspace"
-    );
-    let dir = canonical_root.join(relative).canonicalize()?;
-    ensure!(
-        dir.starts_with(&canonical_root),
-        "directory outside the task workspace"
-    );
+    let dir = workspace_directory(root, &path)?;
     let mut names = Vec::new();
     for entry in dir.read_dir()? {
         let entry = entry?;
@@ -178,6 +173,31 @@ fn directory_page(root: &Path, arguments: &Value) -> Result<Value> {
     let start = offset.min(names.len());
     let end = start.saturating_add(100).min(names.len());
     Ok(json!({"entries": &names[start..end], "next_offset": (end < names.len()).then_some(end)}))
+}
+
+fn workspace_directory(root: &Path, path: &Path) -> Result<std::path::PathBuf> {
+    // Reject foreign absolute paths (including network shares) before touching the filesystem.
+    let canonical_root = root.canonicalize()?;
+    let relative = if path.is_absolute() {
+        path.strip_prefix(root)
+            .or_else(|_| path.strip_prefix(&canonical_root))
+            .map_err(|_| anyhow::anyhow!("directory outside the task workspace"))?
+    } else {
+        path
+    };
+    ensure!(
+        relative.components().all(|c| matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )),
+        "expected a path within the task workspace"
+    );
+    let dir = canonical_root.join(relative).canonicalize()?;
+    ensure!(
+        dir.starts_with(&canonical_root),
+        "directory outside the task workspace"
+    );
+    Ok(dir)
 }
 
 fn tool_caller(caller: Option<&str>, meta: &Value) -> Option<String> {
@@ -208,14 +228,22 @@ async fn call(
     caller: Option<String>,
     params: &Value,
     list_root: Option<&Path>,
+    search_workspace: bool,
 ) -> Value {
-    if params["name"] == "list_directory"
-        && let Some(root) = list_root
-    {
-        return match directory_page(root, &params["arguments"]) {
-            Ok(page) => tool_result(page.to_string(), false),
-            Err(e) => tool_result(e.to_string(), true),
+    if let Some(root) = list_root {
+        let result = match params["name"].as_str() {
+            Some("list_directory") => Some(directory_page(root, &params["arguments"])),
+            Some("search_workspace") if search_workspace => {
+                Some(search::workspace(root, &params["arguments"]))
+            }
+            _ => None,
         };
+        if let Some(result) = result {
+            return match result {
+                Ok(page) => tool_result(page.to_string(), false),
+                Err(e) => tool_result(e.to_string(), true),
+            };
+        }
     }
     let arg = |k: &str| {
         params["arguments"][k]
