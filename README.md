@@ -13,7 +13,7 @@ In Claude Code, ask:
 Advantages:
 
 - One executable + one skill.
-- Uses your existing agent sign-ins and usage allowances.
+- Uses each CLI's existing authentication. When dispatching an AGY sub-task, use a Gemini API key or Google Cloud pay-as-you-go authentication. [Google's guidance for ACP clients](https://github.com/google-antigravity/antigravity-cli/issues/1493#issuecomment-6814901159)
 - Leaves agent configuration unchanged by default.
 - About one line for skill discovery; instructions load on demand.
 - Add instructions while a sub-agent is working.

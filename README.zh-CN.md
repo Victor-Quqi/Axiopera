@@ -13,7 +13,7 @@ Axiopera 支持 Claude Code、Codex、Grok Build、Antigravity CLI、Pi 和 Open
 优势：
 
 - 一个可执行文件 + 一个 Skill。
-- 沿用现有 agent 登录状态和额度。
+- 沿用各 CLI 的认证。派发 AGY 子任务时，使用 Gemini API key 或 Google Cloud 按量付费认证。[Google 对 ACP 客户端的说明](https://github.com/google-antigravity/antigravity-cli/issues/1493#issuecomment-6814901159)
 - 默认不改 agent 配置。
 - 平时约一行 Skill 简介，操作说明按需加载。
 - 子 agent 运行中可以追加要求、调整方向。

@@ -86,6 +86,8 @@ model = "haiku"
 
 AGY 新任务默认沿用终端 `/model` 保存的模型和强度。`--model` 或 `[agents.agy].model` 选中同一模型时保留终端强度，选中其他模型时使用该模型自己的默认强度。`--effort` 始终优先。续接已有任务沿用任务自身的选择。
 
+`agy conversations compact --undo` 会把原生会话恢复到压缩前的备份。压缩后追加的轮次仍能在 `axiopera log` 中看到，但 AGY 续接时只看到备份中的历史。需要继续使用后来结果时，在下一条 `send` 中补上相关内容。
+
 `axiopera models <agent> [QUERY]` 列出模型 ID 和支持的推理强度。`QUERY` 按子串匹配 ID、名称和别名解析后的 ID。`--provider <NAME>` 匹配 ID 中第一个 `/` 前的提供方，名称末尾可带 `/`。两种筛选均忽略大小写，可组合使用，例如 `axiopera models pi opus --provider anthropic`。`--cwd` 指定工作目录，默认当前目录。
 
 超过 50 个模型时，带提供方前缀的目录先按提供方显示数量，其余目录和筛选结果显示前 50 行。`--all` 展开全部匹配行，`--json` 始终返回全部匹配项及目录默认值。首行显示派发默认值，优先取 Axiopera 配置的模型。OpenCode 新任务按当前项目和 TUI 保存的偏好选择模型和强度。Pi 新任务沿用保存的设置，打开的 TUI 中临时切换只影响该会话。两家实际选用的模型和强度见 `status` 和 `inbox`。[模型选择顺序](backends.md#模型查询)
