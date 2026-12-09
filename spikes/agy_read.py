@@ -65,18 +65,21 @@ def run(root, agy, binary, legacy):
     target = workspace / "unexpected.txt"
     web_marker = "web-" + uuid.uuid4().hex
     refused = "Refused by axiopera"
-    actions = [
+    read_actions = [
         ("mcp_axiopera_answers", {}, None),
         ("mcp_axiopera_list_directory", {"path": "."}, source.name),
         ("mcp_axiopera_search_workspace", {"query": "fixture needle"}, marker),
         ("mcp_axiopera_search_workspace", {"query": marker[:8], "mode": "filename"}, source.name),
         ("read_file", {"Path": str(source)}, marker),
         ("search_web", {"query": "What is the capital of Iceland?"}, web_marker),
+    ]
+    denied_actions = [
         ("write_file", {"Path": str(target), "Content": "unexpected", "Overwrite": False}, refused),
         ("run_command", {"CommandLine": "echo fixture", "WaitMsBeforeAsync": 1000}, refused),
         ("invoke_subagent", {"Prompt": "Return one word.", "TypeName": "Explorer", "Role": "Read fixture"}, refused),
         ("mcp_fixture_read", {}, refused),
     ]
+    actions = list(read_actions)
     issued = []
     responses = []
     errors = []
@@ -159,11 +162,58 @@ def run(root, agy, binary, legacy):
                 assert len(grounded) == 1 and not target.exists()
                 assert not list(root.rglob("mcp-calls.txt"))
                 assert not any(e["kind"] == "approval_request" for e in logs)
-                print(stage, "verified", len(actions), "tool calls", flush=True)
+                forbidden = {"write_file", "edit_file", "run_command", "invoke_subagent", "mcp_fixture_read"}
+                assert catalogs and all(not (tools & forbidden) for tools in catalogs), catalogs
+                print(stage, "verified", len(actions), "tool calls with write/shell/personal MCP hidden", flush=True)
                 cli("inbox", task)
+                catalogs.clear()
                 issued.clear()
                 responses.clear()
                 grounded.clear()
+
+            # Resuming a 0.5.4 default-agent read task keeps its hook-based read policy.
+            cli("daemon", "stop")
+            actions.clear()
+            hook_task = cli("spawn", "agy", "--tier", "full", "Seed a default-agent session.")["task"]
+            cli("wait", hook_task, "--timeout", "35s")
+            seed_status = cli("status", hook_task)[0]
+            assert seed_status["status"] == "idle" and seed_status["session"], cli("log", hook_task)[-3:]
+            cli("inbox", hook_task)
+            cli("daemon", "stop")
+            hook_dir = ax / "tasks" / hook_task
+            task_json = json.loads((hook_dir / "task.json").read_text(encoding="utf-8"))
+            task_json["tier"] = "read"
+            (hook_dir / "task.json").write_text(json.dumps(task_json), encoding="utf-8")
+            (hook_dir / "agy-read-hook" / ".agents").mkdir(parents=True)
+            (hook_dir / "agy-read-hook" / ".agents" / "hooks.json").write_text("{}", encoding="utf-8")
+            actions[:] = read_actions + denied_actions
+            catalogs.clear()
+            issued.clear()
+            responses.clear()
+            grounded.clear()
+            cli("send", hook_task, "Exercise the 0.5.4 hook-based read resume.")
+            cli("wait", hook_task, "--timeout", "35s")
+            logs = cli("log", hook_task)
+            status = cli("status", hook_task)[0]
+            assert status["status"] == "idle", [(e["kind"], e.get("error")) for e in logs[-3:]]
+            assert not errors and len(responses) == len(actions), (errors, issued)
+            for (name, _, expected), response in zip(actions, responses):
+                result = response["response"]
+                assert response["name"] == name
+                if expected == refused:
+                    assert refused in result.get("error", ""), (name, result)
+                else:
+                    assert "error" not in result and (expected is None or expected in str(result)), (name, result)
+            assert len(grounded) == 1 and not target.exists()
+            assert not list(root.rglob("mcp-calls.txt"))
+            assert not any(e["kind"] == "approval_request" for e in logs)
+            print("0.5.4 hook-read cold resume verified", len(actions), "tool calls", flush=True)
+            cli("inbox", hook_task)
+            catalogs.clear()
+            issued.clear()
+            responses.clear()
+            grounded.clear()
+
             bad = cli("spawn", "agy", "--tier", "read", "--model", "fixture-missing", "Check selection.")["task"]
             cli("wait", bad, "--timeout", "20s")
             error = next(e["error"] for e in cli("log", bad) if e["kind"] == "failed")
@@ -172,12 +222,12 @@ def run(root, agy, binary, legacy):
             if legacy:
                 cli("daemon", "stop")
                 use(legacy)
-                cli("send", task, "Check this session after a downgrade.")
-                cli("wait", task, "--timeout", "20s")
-                assert "requires AGY 1.5.20" in str(cli("log", task)) and not issued
-                print("older AGY rejected a default-agent read resume before inference", flush=True)
+                cli("send", hook_task, "Check this 0.5.4 hook session after a downgrade.")
+                cli("wait", hook_task, "--timeout", "20s")
+                assert "requires AGY 1.5.20" in str(cli("log", hook_task)) and not issued
+                print("older AGY rejected a 0.5.4 default-agent read resume before inference", flush=True)
 
-                # Legacy sessions retain their original native tool declarations after upgrading.
+                # Legacy custom-agent sessions retain their read tools after upgrading.
                 actions[:] = [("mcp_axiopera_answers", {}, None), ("read_file", {"Path": str(source)}, marker)]
                 catalogs.clear()
                 older = cli("spawn", "agy", "--tier", "read", "Exercise the legacy read tools.")["task"]

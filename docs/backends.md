@@ -12,7 +12,7 @@
 | Claude Code | `default`，移除 Edit、Write、NotebookEdit、Agent，通过 stdio 接审批 | `auto` | `bypassPermissions` |
 | Codex | `read-only`，`never`，reviewer 为 `user` | `workspace-write`，`on-request`，reviewer 为 `auto_review` | `danger-full-access`，`on-request`，reviewer 为 `user` |
 | Grok Build | ask 模式，移除写入、子 agent、工作流、定时任务、媒体生成和 MCP 入口 | `autoMode:true`、`yoloMode:false` | `yoloMode:true` |
-| Antigravity CLI | 1.5.20 起，新任务使用默认 agent，允许读文件、搜网页、搜索工作区、列目录和 Axiopera 任务通信 | 原生 `--sandbox` 和 `auto` 模式 | 原生 `--dangerously-skip-permissions` |
+| Antigravity CLI | 任务专用只读 agent，仅声明 `read_file`、`search_web` 并关闭个人 MCP 继承，搭配 Axiopera 工作区列目录、搜索与任务通信 MCP；0.5.4 创建的默认 agent 只读任务续接时沿用其 `PreToolUse` hook | 原生 `--sandbox` 和 `auto` 模式 | 原生 `--dangerously-skip-permissions` |
 | Pi | 不支持 | 不支持 | Pi RPC，沿用本机工具和扩展 |
 | OpenCode v2 | 原生 read、glob、grep 和 Axiopera MCP 通信、目录工具 | 不支持 | 原生主 agent，使用其权限和项目规则，单次审批转给调用方 |
 
@@ -75,7 +75,7 @@ Codex 不再等待某个请求的应答时发出 `serverRequest/resolved`，应�
 
 后端自己拒绝且没有请求批准的操作，按原生错误返回给子 agent。适配器通过 Claude 的 `permission_denials`、Codex 的 auto-review 结果、Grok 工具错误中的 `Auto mode blocked this action` 识别并记录。
 
-AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP。1.5.20 起，新建 read 任务通过任务目录里的 `PreToolUse` hook 放行指定工具。模型仍可能看到写工具和第三方 MCP 工具，调用时会被拒绝。更早的 AGY 和由旧版 Axiopera 创建的只读会话沿用专用 agent。AGY 1.5.16 起，父会话转发原生子 agent 的审批，`toolCallId` 的前缀标明子会话。父轮等子任务和普通后台命令结束后返回。旧版仍从父会话记录发现子会话，核对发送者后单独载入，并通过会话记录跟踪后台任务收尾。
+AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP，并通过 `_meta.antigravity.eagerMcpServers` 将 `axiopera` 声明为即时加载（AGY 1.5.26 起 ACP 客户端 MCP 默认改为懒加载）。新建 read 任务使用任务专用只读 agent（`tools: [read_file, search_web]`、`inheritMcp: false`），写文件、shell、原生子任务和第三方 MCP 工具不会暴露给模型；由 Axiopera 0.5.4 创建、带有 `agy-read-hook` 的只读会话在冷续接时沿用原 `PreToolUse` hook 策略（需 AGY 1.5.20+）。AGY 1.5.16 起，父会话转发原生子 agent 的审批，`toolCallId` 的前缀标明子会话。父轮等子任务和普通后台命令结束后返回。旧版仍从父会话记录发现子会话，核对发送者后单独载入，并通过会话记录跟踪后台任务收尾。
 
 ## 可执行文件与配置继承
 

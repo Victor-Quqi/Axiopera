@@ -78,13 +78,13 @@ fn install_read_hook(profile: &Path) -> Result<()> {
     Ok(())
 }
 
-fn legacy_read_agent(profile: &Path, name: &str) -> Result<()> {
+fn read_agent(profile: &Path, name: &str) -> Result<()> {
     let dir = profile.join(".agents/agents");
     std::fs::create_dir_all(&dir)?;
     std::fs::write(
         dir.join(format!("{name}.md")),
         format!(
-            "---\nname: {name}\ndescription: Read-only Axiopera task\ntools: [read_file]\ninheritMcp: false\nmainAgent: true\n---\n"
+            "---\nname: {name}\ndescription: Read-only Axiopera task\ntools: [read_file, search_web]\ninheritMcp: false\nmainAgent: true\n---\n"
         ),
     )?;
     Ok(())
@@ -129,7 +129,9 @@ async fn read_connection(exe: &Path, spec: &StartSpec, task: &Path) -> Result<(C
     let name = format!("axiopera-reader-{}", spec.task_id);
     let definition = custom.join(".agents/agents").join(format!("{name}.md"));
     let profile = task.join("agy-read-hook");
-    if spec.resume.is_none() || !definition.try_exists()? {
+    let hook_file = profile.join(".agents/hooks.json");
+    // Resume 0.5.4 default-agent read tasks under their original hook-based policy.
+    if spec.resume.is_some() && !definition.try_exists()? && hook_file.try_exists()? {
         install_read_hook(&profile).context("installing AGY task read hook")?;
         let mut env = spec.env.clone();
         env.retain(|(k, _)| !k.eq_ignore_ascii_case(HOOK_EXE));
@@ -143,17 +145,15 @@ async fn read_connection(exe: &Path, spec: &StartSpec, task: &Path) -> Result<(C
         ));
         args.push(profile.display().to_string());
         let connection = connect(exe, &args, spec, &env).await?;
-        if at_least(&connection.version, (1, 5, 20)) {
-            return Ok((connection, false));
-        }
-        // A session created with the default agent cannot resume under the older read policy.
         anyhow::ensure!(
-            spec.resume.is_none(),
+            at_least(&connection.version, (1, 5, 20)),
             "resuming this read task requires AGY 1.5.20 or later"
         );
-        args.pop();
+        return Ok((connection, false));
     }
-    legacy_read_agent(&custom, &name)?;
+    if !definition.try_exists()? {
+        read_agent(&custom, &name)?;
+    }
     args.extend([custom.display().to_string(), "--agent".into(), name]);
     Ok((connect(exe, &args, spec, &spec.env).await?, true))
 }
@@ -309,7 +309,7 @@ impl Agy {
             .find(|(k, _)| k == paths::HOME_VAR)
             .map(|(_, v)| PathBuf::from(v))
             .context("missing Axiopera home")?;
-        let (connection, legacy_read) = match spec.tier {
+        let (connection, custom_read) = match spec.tier {
             Tier::Read => {
                 read_connection(exe, spec, &home.join("tasks").join(&spec.task_id)).await?
             }
@@ -360,7 +360,13 @@ impl Agy {
         let mut params = json!({
             "cwd": spec.cwd,
             "mcpServers": [server],
-            "_meta": {"antigravity": {"systemPrompt": {"append": instructions}}},
+            "_meta": {
+                "antigravity": {
+                    // AGY 1.5.26+ loads client MCP servers lazily via call_mcp_tool by default.
+                    "eagerMcpServers": ["axiopera"],
+                    "systemPrompt": {"append": instructions},
+                }
+            },
         });
         let (session, new_session) = match &spec.resume {
             Some(id) => (id.clone(), None),
@@ -375,9 +381,10 @@ impl Agy {
         };
         Uuid::parse_str(&session).context("invalid AGY session ID")?;
         let mut reply = match new_session {
-            Some(new) if !legacy_read && spec.tier == Tier::Read => new,
+            // AGY 1.5.26+ installs client MCP tools on session/new for custom agents directly.
+            Some(new) if custom_read && at_least(&version, (1, 5, 26)) => new,
             _ => {
-                // A legacy custom agent needs a resume to install session MCP tools.
+                // Older AGY custom agents need a resume to install session MCP tools.
                 params["sessionId"] = json!(session);
                 rpc.call("session/resume", params).await?
             }

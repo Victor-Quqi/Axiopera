@@ -12,7 +12,8 @@
 | Windows 11 | [原生 ACP 等待后台任务、转发子任务审批的版本分界](#agy-新版-acp-的最低版本) | Antigravity CLI 1.5.14、1.5.15、1.5.16 |
 | Windows 11 | [AGY 后台任务、并发审批、文件访问、只读工具与模型续接](#antigravity-cli-1517) | Antigravity CLI 1.5.17 |
 | Windows 11 | [默认 agent 的只读权限、工作区和网页搜索、冷续接](#antigravity-cli-1520) | Antigravity CLI 1.5.20 |
-| Windows 11 | 任务派发、原会话冷续接、宿主 TUI 收件、原生子任务、[模型默认值与 `top` 实际画面](#pi-与-opencode-的模型和任务显示) | Pi 1.6.0、OpenCode 2.3.2 |
+| Windows 11 | [自定义 agent 配额对照、1.5.26 即时 MCP 加载、只读新建与 0.5.4 续接](#antigravity-cli-1526) | Antigravity CLI 1.5.26 |
+| Windows 11 | 任务派发、原会话冷续接、宿主 TUI 收件、原生子任务、[模型默认值与 `top` 实际画面](#pi-与-opencode-的模型和任务显示) | Pi 1.6.0、OpenCode 2.3.2、2.4.5 |
 | Windows 11 | [Pi 自定义配置目录的原生接管、模型配置诊断及社区插件后台子任务](#pi) | Pi 1.6.0、1.7.0 |
 | Linux，WSL2 Ubuntu 24.04 | 三家原生 Linux CLI 的端到端流程、sandbox 回连、进程组取消和 Codex 宿主推送 | Claude Code 2.1.296、Codex 0.162.1、Grok 1.0.52 |
 | Linux，WSL2 Ubuntu 24.04.4 | Pi full、OpenCode read/full 的工具、轮中追加与续接，两个原生 TUI 的忙闲收件，模型默认值与实际请求 | Pi 1.6.0、OpenCode 2.3.2 |
@@ -151,6 +152,17 @@ Windows 11，使用临时 AGY 用户目录、工作区和 Axiopera daemon。
 Windows 上，新建 read 任务和停止 daemon 后的原会话续接都能读文件、按文件名和正文找到嵌套文件、列目录、取回回答。原生 `search_web` 把查询送到带 Google Search 的模型请求，本机模拟服务返回的来源和摘要均交给主模型。写文件、shell、原生子任务和第三方 MCP 工具的调用均被任务 hook 拒绝。
 
 同一目录和不同目录的两项独立任务并发运行、再同时冷续接，共五组、二十轮。每项任务都从自己的目录读回预设文件名，收件和续接历史与自身匹配。后台任务等待、子任务并发审批一准一拒、取消均能完成收尾。原生会话压缩后追加一轮再用 `compact --undo` 恢复备份，会话 ID 相同，后续模型请求的历史少了追加的那轮。
+
+## Antigravity CLI 1.5.26
+
+Windows 11，在隔离工作区对原生 `agy acp` 实测默认 agent 与自定义只读 agent（`tools: [read_file]`、`inheritMcp: false`、`mainAgent: true`），统一选用 `gemini-4-neon-low`，排除其他并发请求并以 `agy usage --json` 稳定读数做四组交错对照（default-1、custom-1、default-2、custom-2）：
+
+- 两组默认 agent 单轮输入约 12.7k tokens，单轮周配额消耗 `0.000320`–`0.000321`（约 `2.52e-5 / 1k tok`）；
+- 两组自定义 agent 单轮输入约 5.5k tokens，单轮周配额消耗 `0.000141`（约 `2.55e-5 / 1k tok`），按输出权重折算后与默认 agent 为 `1.00×` 同费率，单轮总配额消耗约低 56%，确认此前 4× 额外扣费已撤回。
+
+1.5.26 将 ACP 客户端 MCP 服务器默认改为经 `call_mcp_tool` 懒加载；在 `session/new` 与 `session/resume` 传入 `_meta.antigravity.eagerMcpServers: ["axiopera"]` 后，自定义 agent 首轮即可直接声明全部 Axiopera MCP 工具（无需额外 `session/resume`）。`python spikes/agy_read.py <agy-1.5.26>` 全部通过：新建只读任务和冷续接均能使用 `read_file`、原生 `search_web`（命中 Google Search 端点）与 5 个 Axiopera MCP 工具，同时模型声明中不含 `write_file`、`edit_file`、`run_command`、`invoke_subagent` 和个人 MCP 工具；0.5.4 遗留的 `agy-read-hook` 只读任务冷续接仍按 hook 放行只读调用并拒绝写入、shell、子任务与个人 MCP。
+
+Windows 上同步以 `spikes/opencode_managed.py`、`spikes/opencode_models.py` 验证 OpenCode 2.4.5 全部通过；以隔离 `AXIOPERA_HOME` 验证 `axiopera models` 在 Claude Code 2.1.337、Grok 1.0.104、AGY 1.5.26 上正常返回目录。
 
 ## Pi 与 OpenCode 的模型和任务显示
 
