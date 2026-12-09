@@ -215,6 +215,7 @@ struct Entry {
     tool_calls: u32,
     last_tool: Option<(String, u64, String)>,
     turn_ended_ms: u64,
+    turn_failed: bool,
 }
 
 impl Entry {
@@ -404,6 +405,7 @@ impl Daemon {
                 tool_calls: 0,
                 last_tool: None,
                 turn_ended_ms: 0,
+                turn_failed: false,
                 // Persisted input becomes schedulable when a caller supplies its environment.
                 pending: Vec::new(),
                 mail: if task.detached {
@@ -578,10 +580,12 @@ impl Daemon {
                     entry.turn_started_ms = event.ts;
                     entry.tool_calls = 0;
                     entry.last_tool = None;
+                    entry.turn_failed = false;
                 }
                 "turn_ended" => {
                     entry.in_turn = false;
                     entry.turn_ended_ms = event.ts;
+                    entry.turn_failed = event.data.get("ok") == Some(&Value::Bool(false));
                 }
                 "tool" | "tool_updated" => {
                     let field = |k: &str| event.data.get(k).and_then(Value::as_str).unwrap_or("");
@@ -601,6 +605,7 @@ impl Daemon {
                             entry.in_turn = true;
                             entry.turn_started_ms = event.ts;
                             entry.tool_calls = 0;
+                            entry.turn_failed = false;
                         }
                         let call = match (field("name"), field("detail")) {
                             (name, "") => name.to_string(),
@@ -1216,6 +1221,7 @@ impl Daemon {
                 tool_calls: 0,
                 last_tool: None,
                 turn_ended_ms: 0,
+                turn_failed: false,
                 task,
                 actor: None,
                 releasing: false,
@@ -1309,6 +1315,7 @@ impl Daemon {
                 e.releasing = false;
                 e.in_turn = false;
                 e.turn_ended_ms = 0;
+                e.turn_failed = false;
                 !e.pending.is_empty() && !e.task.status.is_stopped()
             })
         };
@@ -2414,8 +2421,9 @@ impl Daemon {
         } else if e.releasing {
             // Done; the process is on its way out.
         } else if e.actor.is_some() && e.turn_ended_ms > 0 {
+            let ended = if e.turn_failed { "failed" } else { "ended" };
             parts.push(format!(
-                "turn {} ended {} ago; its background work still runs",
+                "turn {} {ended} {} ago; its background work still runs",
                 t.turns,
                 render::duration(now.saturating_sub(e.turn_ended_ms))
             ));

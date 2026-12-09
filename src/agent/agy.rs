@@ -520,12 +520,11 @@ impl Agy {
         self.state.lock().unwrap().prompt.is_some()
     }
     pub fn busy(&self) -> bool {
+        self.in_turn() || self.has_background()
+    }
+    pub fn has_background(&self) -> bool {
         let s = self.state.lock().unwrap();
-        s.prompt.is_some()
-            || !s.tools.is_empty()
-            || !s.spawns.is_empty()
-            || !s.children.is_empty()
-            || s.waking
+        !s.tools.is_empty() || !s.spawns.is_empty() || !s.children.is_empty() || s.waking
     }
     pub async fn interrupt(&mut self) -> Result<()> {
         self.rpc

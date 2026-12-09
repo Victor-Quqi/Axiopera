@@ -288,6 +288,10 @@ impl Codebuddy {
     pub fn in_turn(&self) -> bool {
         self.state.lock().unwrap().active
     }
+
+    pub fn has_background(&self) -> bool {
+        !self.state.lock().unwrap().background.is_empty()
+    }
 }
 
 fn steer_result(response: &Value) -> Result<Steer> {

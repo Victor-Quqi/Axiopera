@@ -311,6 +311,10 @@ impl Pi {
     pub fn in_turn(&self) -> bool {
         self.state.lock().unwrap().active
     }
+
+    pub fn has_background(&self) -> bool {
+        !self.state.lock().unwrap().background.is_empty()
+    }
 }
 
 // The parser can echo the offending JSON. Only carry the recognized diagnostic heading.

@@ -199,6 +199,16 @@ pub fn event_line(e: &Event, agent: Agent) -> String {
             if !open.is_empty() {
                 line.push_str(&format!("; waiting for your answer to {}", open.join(", ")));
             }
+            if get(e, "background") == &Value::Bool(true) {
+                if get(e, "ok") == &Value::Bool(true) {
+                    line.push_str("; background work still runs");
+                } else {
+                    line.push_str(&format!(
+                        "; background work still runs (stop it with `axiopera cancel {}`)",
+                        e.task
+                    ));
+                }
+            }
             line
         }
         "stalled" if get(e, "initial") == &Value::Bool(true) => {
@@ -504,5 +514,21 @@ mod tests {
             Agent::Claude,
         );
         assert_eq!(line, "[t1 claude] turn 2 finished");
+        let line = event_line(
+            &ended(serde_json::json!({"turn": 1, "ok": true, "background": true})),
+            Agent::Claude,
+        );
+        assert_eq!(
+            line,
+            "[t1 claude] turn 1 finished; background work still runs"
+        );
+        let line = event_line(
+            &ended(serde_json::json!({"turn": 1, "ok": false, "error": "429", "background": true})),
+            Agent::Claude,
+        );
+        assert_eq!(
+            line,
+            "[t1 claude] turn 1 failed (429); background work still runs (stop it with `axiopera cancel t1`)"
+        );
     }
 }

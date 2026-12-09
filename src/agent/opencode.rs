@@ -736,6 +736,9 @@ impl OpenCode {
     pub fn in_turn(&self) -> bool {
         self.state.lock().unwrap().active
     }
+    pub fn has_background(&self) -> bool {
+        self.state.lock().unwrap().jobs
+    }
 
     pub async fn interrupt(&mut self) -> Result<()> {
         let mut sessions = HashSet::from([self.session.clone()]);

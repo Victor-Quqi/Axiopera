@@ -517,7 +517,17 @@ async fn drive_agent(
                             None => {}
                         }
                         let unread = tracking.pending.len() + deferred.len();
-                        end_turn(d, id, ok, &result, error, usage, (unread, tracking.grok_unconfirmed))?;
+                        let background = backend.has_background();
+                        end_turn(
+                            d,
+                            id,
+                            ok,
+                            &result,
+                            error,
+                            usage,
+                            (unread, tracking.grok_unconfirmed),
+                            background,
+                        )?;
                         tracking.grok_unconfirmed = 0;
                         if let Some(exit) = stop {
                             break exit;
@@ -779,6 +789,7 @@ fn record_model(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn end_turn(
     d: &Daemon,
     id: &str,
@@ -787,6 +798,7 @@ fn end_turn(
     error: Option<String>,
     usage: Option<serde_json::Value>,
     messages: (usize, usize),
+    background: bool,
 ) -> Result<()> {
     let (unread, unconfirmed) = messages;
     let turn = d
@@ -822,7 +834,7 @@ fn end_turn(
             )
         })
     };
-    d.try_emit(id, "turn_ended", json!({"unread": unread, "unconfirmed": unconfirmed, "blocked": blocked, "notices": notices, "turn": turn, "ok": ok, "error": error, "usage": usage, "chars": result.len(), "files": files, "open_questions": open, "model": model, "effort": effort}))?;
+    d.try_emit(id, "turn_ended", json!({"unread": unread, "unconfirmed": unconfirmed, "blocked": blocked, "notices": notices, "turn": turn, "ok": ok, "error": error, "usage": usage, "chars": result.len(), "files": files, "open_questions": open, "model": model, "effort": effort, "background": background}))?;
     Ok(())
 }
 
@@ -945,7 +957,7 @@ mod tests {
         let saved = saved();
         assert_eq!(saved.model.as_deref(), Some("opus"));
         assert_eq!(saved.running_on(), (Some("claude-sonnet"), Some("high")));
-        end_turn(&f.d, "test", true, "done", None, None, (0, 0)).unwrap();
+        end_turn(&f.d, "test", true, "done", None, None, (0, 0), false).unwrap();
         let ended =
             super::super::delivery::tail_events(&f.d.store().events_path("test"), 1).unwrap();
         assert_eq!(ended[0].data["model"], "claude-sonnet");
@@ -1099,9 +1111,20 @@ mod tests {
             None,
             None,
             (2, 0),
+            false,
         )
         .unwrap();
-        end_turn(&f.d, "test", true, "answer after input", None, None, (0, 0)).unwrap();
+        end_turn(
+            &f.d,
+            "test",
+            true,
+            "answer after input",
+            None,
+            None,
+            (0, 0),
+            false,
+        )
+        .unwrap();
         let st = f.d.lock();
         let events = &st.tasks["test"].deliverable;
         assert_eq!(events[0].data["unread"], 2);
@@ -1126,7 +1149,7 @@ mod persistence_tests {
         let f = fixture();
         let path = f.d.store.turn_path("test", 1);
         std::fs::create_dir(path.with_extension("md.tmp")).unwrap();
-        assert!(end_turn(&f.d, "test", true, "answer", None, None, (0, 0)).is_err());
+        assert!(end_turn(&f.d, "test", true, "answer", None, None, (0, 0), false).is_err());
         assert_eq!(f.d.lock().tasks["test"].task.turns, 0);
         assert!(f.d.lock().tasks["test"].deliverable.is_empty());
         std::fs::remove_dir(path.with_extension("md.tmp")).unwrap();
@@ -1137,11 +1160,11 @@ mod persistence_tests {
             .unwrap()
             .join("task.json.tmp");
         std::fs::create_dir(&task_tmp).unwrap();
-        assert!(end_turn(&f.d, "test", true, "answer", None, None, (0, 0)).is_err());
+        assert!(end_turn(&f.d, "test", true, "answer", None, None, (0, 0), false).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "answer");
         assert_eq!(f.d.lock().tasks["test"].task.turns, 0);
         std::fs::remove_dir(task_tmp).unwrap();
-        end_turn(&f.d, "test", true, "answer", None, None, (0, 0)).unwrap();
+        end_turn(&f.d, "test", true, "answer", None, None, (0, 0), false).unwrap();
         assert_eq!(f.d.lock().tasks["test"].task.turns, 1);
     }
 

@@ -1031,7 +1031,7 @@ impl View {
             return finish(&[back(vec![(gone, DIM)])], size);
         };
         let tail = &self.detail.as_ref().unwrap().1;
-        let (state, color) = state(t, tail);
+        let (state, color) = detail_state(t, tail);
         let agent = format!(
             "{}/{}",
             render::agent_name(t.agent),
@@ -1573,6 +1573,11 @@ fn meta(t: &Task, tail: &Tail, now: u64) -> String {
             ago(tail.started_ms),
             tail.tool_calls
         ),
+        Status::Running if failed_background(t, tail) => format!(
+            "turn {}, {} ago; background work still runs",
+            t.turns,
+            ago(tail.ended_ms)
+        ),
         Status::Running if tail.ended_ms > 0 => format!(
             "turn {} ended {} ago; background work still runs",
             t.turns,
@@ -1625,11 +1630,19 @@ fn details(t: &Task, tail: &Tail) -> Vec<Detail> {
     out
 }
 
-/// How a stopped task ended badly, if it did: a label and the text.
+/// How a stopped task ended badly, or a failed turn whose background work still runs.
 fn stop<'a>(t: &Task, tail: &'a Tail) -> Option<(&'static str, &'a str)> {
     let (label, text) = tail.stop.as_ref()?;
     let stopped = !matches!(t.status, Status::Running | Status::Queued | Status::Idle);
-    (stopped || t.detached).then_some((*label, text.as_str()))
+    (stopped || t.detached || failed_background(t, tail)).then_some((*label, text.as_str()))
+}
+
+/// A running task whose latest turn failed while background work keeps its process alive.
+fn failed_background(t: &Task, tail: &Tail) -> bool {
+    t.status == Status::Running
+        && !tail.in_turn
+        && tail.ended_ms > 0
+        && matches!(tail.stop, Some(("error", _)))
 }
 
 /// Whether a task waits for someone: for an answer, or for an approval.
@@ -1735,6 +1748,7 @@ fn state(t: &Task, tail: &Tail) -> (&'static str, &'static str) {
     match t.status {
         _ if t.detached => ("detached", RED),
         Status::Running if !tail.approvals.is_empty() => ("approval", YELLOW),
+        Status::Running if failed_background(t, tail) => ("failed (bg)", RED),
         // The daemon leaves the mark on a task that stops while stalled.
         Status::Running if t.stalled => ("stalled", RED),
         Status::Queued => ("queued", DIM),
@@ -1744,6 +1758,15 @@ fn state(t: &Task, tail: &Tail) -> (&'static str, &'static str) {
         Status::Failed => ("failed", RED),
         Status::Interrupted => ("interrupted", RED),
         Status::Cancelled => ("cancelled", DIM),
+    }
+}
+
+/// Detail header state: spells out background work in `meta` instead of abbreviating `bg`.
+fn detail_state(t: &Task, tail: &Tail) -> (&'static str, &'static str) {
+    if failed_background(t, tail) {
+        ("failed", RED)
+    } else {
+        state(t, tail)
     }
 }
 
@@ -2089,6 +2112,8 @@ impl Tail {
                 }
                 if e.data.get("ok") == Some(&Value::Bool(false)) {
                     self.stop = Some(("error", text("error").into()));
+                } else {
+                    self.stop = None;
                 }
             }
             // A turn the agent started by itself that its adapter did not report begins with
@@ -2149,6 +2174,7 @@ impl Tail {
         self.in_turn = true;
         self.started_ms = at;
         self.tool_calls = 0;
+        self.stop = None;
         for l in &mut self.log {
             if let What::Given { queued, .. } = &mut l.what {
                 *queued = false;
@@ -2896,19 +2922,20 @@ mod tests {
             json!({"name": "Read", "detail": "x"}),
         ));
         assert_eq!(next.2, "The build finished.");
-        // A failed turn of a task still running is not told: the task goes on.
-        assert!(
-            state(event(
-                9,
-                1_000,
-                "t1",
-                "turn_ended",
-                json!({"turn": 2, "ok": false, "error": "boom"})
-            ))
-            .1
-            .is_empty()
-        );
-        // Its line keeps what was said in the last turn until the agent says more.
+        // A failed turn whose background work keeps the task running surfaces its failure until
+        // the next turn begins.
+        save(2);
+        let failed = state(event(
+            9,
+            1_000,
+            "t1",
+            "turn_ended",
+            json!({"turn": 2, "ok": false, "error": "boom"}),
+        ));
+        assert_eq!(failed.0, "turn 2, 1s ago; background work still runs");
+        assert_eq!(failed.1, ["error boom"]);
+        // Its line keeps what was said in the last turn until the agent says more, and the next
+        // turn clears the previous failure.
         state(event(10, 900, "t1", "turn_started", json!({"turn": 3})));
         let (_, lines, text) = state(event(
             11,
@@ -2948,6 +2975,64 @@ mod tests {
             turns,
             [("Done.", Some(1)), ("The build finished.", Some(2))]
         );
+    }
+
+    #[test]
+    fn failed_turn_with_background_work_distinguishes_list_and_detail() {
+        let h = home();
+        let store = Store::new(&h.0);
+        store
+            .save(&task(
+                "t1",
+                "claude:s1",
+                "running",
+                NOW - 59_000,
+                json!({"name": "web", "turns": 1, "stalled": true}),
+            ))
+            .unwrap();
+        store.save_prompt("t1", "Run checks.").unwrap();
+        for ev in [
+            event(1, 70_000, "t1", "turn_started", json!({"turn": 1})),
+            event(2, 59_000, "t1", "said", json!({"text": "API Error: 429"})),
+            event(
+                3,
+                59_000,
+                "t1",
+                "turn_ended",
+                json!({"turn": 1, "ok": false, "error": "API Error: 429"}),
+            ),
+        ] {
+            store.append(&ev).unwrap();
+        }
+        let mut view = View::new(&h.0, false);
+        view.refresh();
+        let list = view.frame(NOW, None, None).join("\n");
+        assert!(list.contains("failed (bg)"), "{list}");
+        let detail = view.task_frame("t1", NOW, None, false);
+        assert!(
+            detail[0].contains("failed  turn 1, 59s ago; background work still runs"),
+            "{detail:?}"
+        );
+        assert!(!detail[0].contains("bg"), "{detail:?}");
+        assert!(
+            detail
+                .iter()
+                .any(|line| line.contains("error") && line.contains("API Error: 429")),
+            "{detail:?}"
+        );
+        // Implicitly waking for a follow-up turn clears the previous failure.
+        store
+            .append(&event(
+                4,
+                10_000,
+                "t1",
+                "said",
+                json!({"text": "Background finished."}),
+            ))
+            .unwrap();
+        view.refresh();
+        let list = view.frame(NOW, None, None).join("\n");
+        assert!(!list.contains("failed (bg)"), "{list}");
     }
 
     #[test]

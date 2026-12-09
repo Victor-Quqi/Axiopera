@@ -143,6 +143,10 @@ impl Claude {
     pub fn in_turn(&self) -> bool {
         self.state.lock().unwrap().active
     }
+
+    pub fn has_background(&self) -> bool {
+        self.state.lock().unwrap().background > 0
+    }
 }
 
 /// `~/.claude/projects/<cwd with every non-alphanumeric char as '-'>/<id>.jsonl`

@@ -424,6 +424,19 @@ impl Backend {
         }
     }
 
+    /// True when native background work is still running and keeps the process alive.
+    pub fn has_background(&self) -> bool {
+        match self {
+            Backend::Claude(a) => a.has_background(),
+            Backend::Codebuddy(a) => a.has_background(),
+            Backend::Codex(_) => false,
+            Backend::Agy(a) => a.has_background(),
+            Backend::Grok(a) => a.has_background(),
+            Backend::Pi(a) => a.has_background(),
+            Backend::Opencode(a) => a.has_background(),
+        }
+    }
+
     fn proc(&mut self) -> &mut Proc {
         match self {
             Backend::Claude(a) => &mut a.proc,
