@@ -62,6 +62,7 @@ pub fn tokens(s: &str) -> usize {
 pub fn agent_name(a: Agent) -> &'static str {
     match a {
         Agent::Claude => "claude",
+        Agent::Codebuddy => "codebuddy",
         Agent::Codex => "codex",
         Agent::Grok => "grok",
         Agent::Agy => "agy",
@@ -87,14 +88,19 @@ pub fn capability_notes(agent: Agent, tier: Tier) -> Vec<String> {
         _ => Vec::new(),
     };
     if cfg!(windows) && !matches!(agent, Agent::Codex | Agent::Agy) && tier != Tier::Full {
-        notes.push("no OS sandbox on Windows".into());
+        notes.push(if agent == Agent::Codebuddy {
+            "no OS sandbox on Windows by default; optional tsbx.dll sandbox uses an unrestricted token"
+                .into()
+        } else {
+            "no OS sandbox on Windows".into()
+        });
     }
     if tier == Tier::Read {
         notes.push(match agent {
             Agent::Codex | Agent::Claude => {
                 "MCP: only tools marked read-only without a destructive hint are allowed".into()
             }
-            Agent::Grok => "MCP: unavailable".into(),
+            Agent::Grok | Agent::Codebuddy => "MCP: unavailable".into(),
             Agent::Agy | Agent::Opencode => {
                 "MCP: Axiopera workspace directory listing and communication only; no shell".into()
             }

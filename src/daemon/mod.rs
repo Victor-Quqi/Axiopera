@@ -1386,7 +1386,7 @@ impl Daemon {
             Some("grok") => {
                 "Take results and questions with `axiopera inbox` when your watch monitor reports news."
             }
-            Some("agy") => {
+            Some("agy" | "codebuddy") => {
                 "Run `axiopera wait` as a background command. When it finishes, run `axiopera inbox`."
             }
             _ => {
@@ -1815,6 +1815,7 @@ impl Daemon {
             };
             let resume = match entry.task.agent {
                 Agent::Claude => format!("claude --resume {session}"),
+                Agent::Codebuddy => format!("codebuddy --resume {session}"),
                 Agent::Codex => format!("codex resume {session}"),
                 Agent::Grok => format!("grok -r {session}"),
                 Agent::Agy => format!("agy --conversation {session}"),

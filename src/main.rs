@@ -538,6 +538,7 @@ fn guide(host: Option<Agent>, caller: &str) -> String {
         }
         let (name, label) = match tag {
             "claude" => (Agent::Claude, "Claude Code"),
+            "codebuddy" => (Agent::Codebuddy, "CodeBuddy CLI"),
             "codex" => (Agent::Codex, "Codex"),
             "agy" => (Agent::Agy, "Antigravity CLI"),
             "pi" => (Agent::Pi, "Pi"),
@@ -633,6 +634,7 @@ mod tests {
     fn skill_install_arguments() {
         for (name, expected) in [
             ("claude", skill::Host::Claude),
+            ("codebuddy", skill::Host::Codebuddy),
             ("codex", skill::Host::Codex),
             ("grok", skill::Host::Grok),
             ("agy", skill::Host::Agy),
@@ -750,6 +752,7 @@ mod tests {
         let all = guide(None, "user");
         assert!(!all.contains('@'));
         for label in [
+            "  CodeBuddy CLI:\n    ",
             "  Claude Code:\n    ",
             "  Codex:\n    ",
             "  Grok:\n    ",
@@ -757,6 +760,18 @@ mod tests {
         ] {
             assert_eq!(all.matches(label).count(), 1, "{label}");
         }
+        let buddy = guide(Some(Agent::Codebuddy), "codebuddy:s0");
+        assert!(buddy.contains("background shell running `axiopera wait`"));
+        assert!(!buddy.contains("teammates of team-lead"));
+        assert!(matches!(
+            Cli::try_parse_from(["axiopera", "models", "codebuddy"])
+                .unwrap()
+                .command,
+            Command::Models {
+                agent: Agent::Codebuddy,
+                ..
+            }
+        ));
         let claude = guide(Some(Agent::Claude), "claude:s0");
         assert!(claude.contains("\n  Run `axiopera wait` as a background command"));
         assert!(!claude.contains("Codex:") && !claude.contains("watch --caller"));

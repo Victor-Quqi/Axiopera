@@ -481,6 +481,7 @@ fn replies(buf: &[u8]) -> String {
 async fn native_child_inboxes_are_separate_and_the_task_session_keeps_its_identity() {
     for (agent, host) in [
         (Agent::Claude, "claude"),
+        (Agent::Codebuddy, "codebuddy"),
         (Agent::Codex, "codex"),
         (Agent::Grok, "grok"),
         (Agent::Agy, "agy"),

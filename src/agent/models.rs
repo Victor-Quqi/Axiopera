@@ -405,7 +405,7 @@ pub async fn query(
         Agent::Codex => vec!["app-server"],
         Agent::Agy => vec!["acp"],
         Agent::Grok => vec!["agent", "--no-leader", "stdio"],
-        Agent::Claude => vec![
+        Agent::Claude | Agent::Codebuddy => vec![
             "-p",
             "--input-format",
             "stream-json",
@@ -423,11 +423,15 @@ pub async fn query(
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let (proc, stdout) = Proc::spawn_with(exe, &args, cwd, env, None)?;
+    let (proc, stdout) = if agent == Agent::Codebuddy {
+        super::codebuddy::spawn(exe, &args, cwd, env, None)?
+    } else {
+        Proc::spawn_with(exe, &args, cwd, env, None)?
+    };
     let preference = (agent == Agent::Agy)
         .then(|| super::agy::saved_model(env))
         .flatten();
-    query_process(
+    let mut catalog = query_process(
         agent,
         proc,
         stdout,
@@ -435,7 +439,35 @@ pub async fn query(
         timeout,
         (preference.as_deref(), configured_model),
     )
-    .await
+    .await?;
+    if agent == Agent::Codebuddy {
+        catalog.native_effort = codebuddy_native_effort(&catalog, cwd, env);
+    }
+    Ok(catalog)
+}
+
+fn codebuddy_native_effort(
+    catalog: &Catalog,
+    cwd: &Path,
+    env: &[(String, String)],
+) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Settings {
+        #[serde(rename = "reasoningEffort")]
+        effort: Option<String>,
+    }
+    let configured =
+        std::fs::File::open(super::codebuddy::config_dir(cwd, env).join("settings.json"))
+            .ok()
+            .and_then(|file| serde_json::from_reader::<_, Settings>(file).ok())
+            .and_then(|s| super::nonempty(s.effort.as_deref()))?;
+    let native_id = catalog.native_model.as_deref()?;
+    let model = catalog.models.iter().find(|m| m.id == native_id)?;
+    let efforts = model.efforts.as_deref()?;
+    efforts
+        .iter()
+        .find(|e| e.eq_ignore_ascii_case(&configured))
+        .cloned()
 }
 
 async fn query_process(
@@ -465,6 +497,59 @@ async fn discover(
     let mut catalog = Catalog::default();
     match agent {
         Agent::Pi | Agent::Opencode => bail!("this backend has a dedicated model query"),
+        Agent::Codebuddy => {
+            proc.stdin.send(&json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize","hasPrompt":false}})).await?;
+            let init = claude_response(proc, lines, "init")
+                .await?
+                .filter(|r| r["subtype"] == "success")
+                .context("CodeBuddy model initialization failed")?;
+            let payload = &init["response"];
+            catalog.native_model = string(payload, "currentModelId");
+            proc.stdin.send(&json!({"type":"control_request","request_id":"models","request":{"subtype":"get_available_models"}})).await?;
+            let response = claude_response(proc, lines, "models")
+                .await?
+                .filter(|r| r["subtype"] == "success")
+                .context("CodeBuddy model query failed")?;
+            let raw = &response["response"]["rawModels"];
+            catalog.models = parse_models(agent, raw)?;
+            for row in raw.as_array().into_iter().flatten() {
+                let base = catalog
+                    .models
+                    .iter()
+                    .find(|m| Some(m.id.as_str()) == row["id"].as_str())
+                    .cloned();
+                if let Some(base) = base {
+                    for alias in row["aliases"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        if !alias.is_empty() && !catalog.models.iter().any(|m| m.id == alias) {
+                            catalog.models.push(Model {
+                                id: alias.into(),
+                                resolved_model: Some(base.id.clone()),
+                                ..base.clone()
+                            });
+                        }
+                    }
+                }
+            }
+            for row in payload["models"].as_array().into_iter().flatten() {
+                if let Some(id) = row["value"].as_str().or(row["id"].as_str())
+                    && !catalog.models.iter().any(|m| m.id == id)
+                {
+                    catalog.models.push(Model {
+                        id: id.into(),
+                        name: string(row, "displayName").or_else(|| string(row, "name")),
+                        description: string(row, "description"),
+                        efforts: None,
+                        resolved_model: None,
+                        disabled: None,
+                    });
+                }
+            }
+        }
         Agent::Claude => {
             proc.stdin.send(&json!({"type":"control_request","request_id":"models","request":{"subtype":"initialize","hooks":{}}})).await?;
             let response = claude_response(proc, lines, "models")
@@ -741,6 +826,7 @@ fn parse_models(agent: Agent, value: &Value) -> Result<Vec<Model>> {
     rows.iter()
         .map(|row| {
             let (id_key, name_key, efforts) = match agent {
+                Agent::Codebuddy => ("id", "name", row["reasoning"].get("supportedEfforts")),
                 Agent::Claude => ("value", "displayName", row.get("supportedEffortLevels")),
                 Agent::Codex => ("model", "displayName", row.get("supportedReasoningEfforts")),
                 Agent::Agy => ("value", "name", None),
@@ -807,6 +893,68 @@ mod tests {
         .await
     }
 
+    #[tokio::test]
+    async fn codebuddy_queries_current_model_aliases_and_reasoning() {
+        let catalog = fixture(Agent::Codebuddy, "codebuddy", Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(catalog.native_model.as_deref(), Some("native"));
+        assert_eq!(catalog.models.len(), 3);
+        let alias = &catalog.models[1];
+        assert_eq!(alias.id, "fast");
+        assert_eq!(alias.resolved_model.as_deref(), Some("native"));
+        assert_eq!(alias.disabled, Some(true));
+        assert_eq!(alias.efforts.as_ref().unwrap(), &["low", "high"]);
+        assert!(
+            !serde_json::to_string(&catalog)
+                .unwrap()
+                .contains("fixture-secret")
+        );
+    }
+
+    #[test]
+    fn codebuddy_native_effort_only_reports_efforts_supported_by_current_model() {
+        let dir = std::env::temp_dir().join(format!("axiopera-cb-models-{}", uuid::Uuid::new_v4()));
+        let cfg = dir.join("cb-config");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let env = vec![("CODEBUDDY_CONFIG_DIR".into(), "cb-config".into())];
+        let mut catalog = Catalog {
+            native_model: Some("native".into()),
+            models: vec![
+                Model {
+                    id: "native".into(),
+                    name: None,
+                    description: None,
+                    efforts: Some(vec!["low".into(), "high".into()]),
+                    resolved_model: None,
+                    disabled: None,
+                },
+                Model {
+                    id: "plain".into(),
+                    name: None,
+                    description: None,
+                    efforts: None,
+                    resolved_model: None,
+                    disabled: None,
+                },
+            ],
+            ..Catalog::default()
+        };
+        std::fs::write(cfg.join("settings.json"), r#"{"reasoningEffort":"high"}"#).unwrap();
+        assert_eq!(
+            codebuddy_native_effort(&catalog, &dir, &env).as_deref(),
+            Some("high")
+        );
+        std::fs::write(cfg.join("settings.json"), r#"{"reasoningEffort":"max"}"#).unwrap();
+        assert_eq!(codebuddy_native_effort(&catalog, &dir, &env), None);
+        std::fs::write(cfg.join("settings.json"), r#"{"reasoningEffort":""}"#).unwrap();
+        assert_eq!(codebuddy_native_effort(&catalog, &dir, &env), None);
+        std::fs::write(cfg.join("settings.json"), r#"{"reasoningEffort":"high"}"#).unwrap();
+        catalog.native_model = Some("plain".into());
+        assert_eq!(codebuddy_native_effort(&catalog, &dir, &env), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     #[ignore = "subprocess fixture for model protocol tests"]
     fn protocol_fixture() {
@@ -820,6 +968,22 @@ mod tests {
         };
         for line in std::io::stdin().lock().lines() {
             let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if mode == "codebuddy" {
+                let payload = match msg["request"]["subtype"].as_str() {
+                    Some("initialize") => {
+                        assert_eq!(msg["request"]["hasPrompt"], false);
+                        json!({"models":[{"value":"custom"}],"currentModelId":"native","account":{"token":"fixture-secret"}})
+                    }
+                    Some("get_available_models") => {
+                        json!({"rawModels":[{"id":"native","name":"Native","aliases":["fast"],"description":"Model description","disabled":true,"reasoning":{"supportedEfforts":["low","high"]}}]})
+                    }
+                    _ => panic!("unexpected model request"),
+                };
+                send(
+                    json!({"type":"control_response","response":{"request_id":msg["request_id"],"subtype":"success","response":payload}}),
+                );
+                continue;
+            }
             if mode == "hang" {
                 std::thread::sleep(Duration::from_secs(30));
             }

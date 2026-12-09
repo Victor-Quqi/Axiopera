@@ -222,10 +222,10 @@ fn unapproved_project_servers(spec: &StartSpec) -> Vec<String> {
         .collect()
 }
 
-const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+pub(super) const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
 /// The most telling argument of a tool call, for one-line summaries.
-fn tool_detail(input: &Value) -> String {
+pub(super) fn tool_detail(input: &Value) -> String {
     [
         "command",
         "file_path",
@@ -269,6 +269,45 @@ fn on_assistant(content: &Value, events: &Events) {
             detail,
         });
     }
+}
+
+pub(super) fn on_result(m: &Value, asked: &HashSet<String>, events: &Events) {
+    for denial in m["permission_denials"].as_array().into_iter().flatten() {
+        if denial["tool_use_id"]
+            .as_str()
+            .is_some_and(|id| asked.contains(id))
+        {
+            continue;
+        }
+        let tool = denial["tool_name"].as_str().unwrap_or("?");
+        let detail = tool_detail(&denial["tool_input"]);
+        let _ = events.send(AgentEvent::Blocked(format!("{tool}: {detail}")));
+    }
+    let ok = m["subtype"] == "success" && m["is_error"] != true;
+    let result = m["result"].as_str().unwrap_or("").to_string();
+    let error = (!ok).then(|| {
+        let errors = m["errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !errors.is_empty() {
+            errors
+        } else if m["is_error"] == true && !result.is_empty() {
+            result.clone()
+        } else {
+            m["subtype"].as_str().unwrap_or("error").to_string()
+        }
+    });
+
+    let _ = events.send(AgentEvent::TurnEnded {
+        ok,
+        result,
+        error,
+        usage: m.get("usage").cloned(),
+    });
 }
 
 fn replay_input(content: &Value, state: &Mutex<State>, events: &Events) {
@@ -373,53 +412,9 @@ async fn pump(
             "user" => replay_input(&m["message"]["content"], &state, &events),
             "assistant" => on_assistant(&m["message"]["content"], &events),
             "result" => {
-                let denied: Vec<String> = {
-                    let s = state.lock().unwrap();
-                    // Calls Claude's own permission mode refused, without asking anyone.
-                    m["permission_denials"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|d| {
-                            !d["tool_use_id"]
-                                .as_str()
-                                .is_some_and(|id| s.asked.contains(id))
-                        })
-                        .map(|d| {
-                            let tool = d["tool_name"].as_str().unwrap_or("?");
-                            format!("{tool}: {}", tool_detail(&d["tool_input"]))
-                        })
-                        .collect()
-                };
-                for d in denied {
-                    let _ = events.send(AgentEvent::Blocked(d));
-                }
-                let ok = m["subtype"] == "success" && m["is_error"] != true;
-                let result = m["result"].as_str().unwrap_or("").to_string();
-                let error = (!ok).then(|| {
-                    let errors = m["errors"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if !errors.is_empty() {
-                        errors
-                    } else if m["is_error"] == true && !result.is_empty() {
-                        result.clone()
-                    } else {
-                        m["subtype"].as_str().unwrap_or("error").to_string()
-                    }
-                });
                 let mut s = state.lock().unwrap();
                 s.active = !s.inputs.0.is_empty();
-                let _ = events.send(AgentEvent::TurnEnded {
-                    ok,
-                    result,
-                    error,
-                    usage: m.get("usage").cloned(),
-                });
+                on_result(&m, &s.asked, &events);
             }
             "system" => match m["subtype"].as_str().unwrap_or("") {
                 // At the start of every turn.

@@ -3,6 +3,7 @@
 mod agy;
 pub(crate) use agy::read_hook as agy_read_hook;
 mod claude;
+mod codebuddy;
 mod codex;
 pub mod codex_remote;
 mod grok;
@@ -335,6 +336,7 @@ pub const REFUSED: &str = "Refused by axiopera: read tier does not allow this ac
 
 pub enum Backend {
     Claude(claude::Claude),
+    Codebuddy(codebuddy::Codebuddy),
     Codex(codex::Codex),
     Grok(grok::Grok),
     Agy(agy::Agy),
@@ -347,6 +349,9 @@ impl Backend {
     pub async fn start(spec: &StartSpec, exe: &Path, events: Events) -> Result<Backend> {
         Ok(match spec.agent {
             Agent::Claude => Backend::Claude(claude::Claude::start(spec, exe, events).await?),
+            Agent::Codebuddy => {
+                Backend::Codebuddy(codebuddy::Codebuddy::start(spec, exe, events).await?)
+            }
             Agent::Codex => Backend::Codex(codex::Codex::start(spec, exe, events).await?),
             Agent::Agy => Backend::Agy(agy::Agy::start(spec, exe, events).await?),
             Agent::Grok => Backend::Grok(grok::Grok::start(spec, exe, events).await?),
@@ -360,6 +365,7 @@ impl Backend {
     pub async fn turn(&mut self, text: &str) -> Result<()> {
         match self {
             Backend::Claude(a) => a.turn(text).await,
+            Backend::Codebuddy(a) => a.turn(text).await,
             Backend::Codex(a) => a.turn(text).await,
             Backend::Agy(a) => a.turn(text).await,
             Backend::Grok(a) => a.turn(text).await,
@@ -371,6 +377,7 @@ impl Backend {
     pub async fn steer(&mut self, text: &str, id: Option<u64>) -> Result<Steer> {
         match self {
             Backend::Claude(a) => a.steer(text, id).await,
+            Backend::Codebuddy(a) => a.steer(text, id).await,
             Backend::Codex(a) => a.steer(text, id).await,
             Backend::Agy(a) => a.steer(text, id).await,
             Backend::Grok(a) => a.steer(text).await,
@@ -382,6 +389,7 @@ impl Backend {
     pub async fn interrupt(&mut self) -> Result<()> {
         match self {
             Backend::Claude(a) => a.interrupt().await,
+            Backend::Codebuddy(a) => a.interrupt().await,
             Backend::Codex(a) => a.interrupt().await,
             Backend::Agy(a) => a.interrupt().await,
             Backend::Grok(a) => a.interrupt().await,
@@ -394,6 +402,7 @@ impl Backend {
     pub fn busy(&self) -> bool {
         match self {
             Backend::Claude(a) => a.busy(),
+            Backend::Codebuddy(a) => a.busy(),
             Backend::Codex(a) => a.busy(),
             Backend::Agy(a) => a.busy(),
             Backend::Grok(a) => a.busy(),
@@ -406,6 +415,7 @@ impl Backend {
     pub fn in_turn(&self) -> bool {
         match self {
             Backend::Claude(a) => a.in_turn(),
+            Backend::Codebuddy(a) => a.in_turn(),
             Backend::Codex(a) => a.busy(),
             Backend::Agy(a) => a.in_turn(),
             Backend::Grok(a) => a.in_turn(),
@@ -417,6 +427,7 @@ impl Backend {
     fn proc(&mut self) -> &mut Proc {
         match self {
             Backend::Claude(a) => &mut a.proc,
+            Backend::Codebuddy(a) => &mut a.proc,
             Backend::Codex(a) => &mut a.proc,
             Backend::Agy(a) => &mut a.proc,
             Backend::Grok(a) => &mut a.proc,
@@ -618,6 +629,7 @@ pub fn resolve_exe(
     };
     let name = match agent {
         Agent::Claude => "claude",
+        Agent::Codebuddy => "codebuddy",
         Agent::Codex => "codex",
         Agent::Grok => "grok",
         Agent::Agy => "agy",
@@ -651,6 +663,16 @@ pub fn resolve_exe(
             return Ok(dir.join(name));
         }
     }
+    if agent == Agent::Codebuddy {
+        let native = if cfg!(windows) {
+            var("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("CodeBuddy/bin/codebuddy.exe"))
+        } else {
+            var("HOME").map(|dir| PathBuf::from(dir).join(".local/bin/codebuddy"))
+        };
+        if let Some(exe) = native.filter(|p| p.is_file()) {
+            return Ok(exe);
+        }
+    }
     bail!("cannot find the {name} executable on the caller's PATH")
 }
 
@@ -670,11 +692,34 @@ fn npm_native(dir: &Path, agent: Agent) -> Option<PathBuf> {
         Agent::Codex => modules.join(format!(
             "@openai/codex/node_modules/@openai/codex-win32-{arch}/vendor/{triple}/bin/codex.exe"
         )),
+        Agent::Codebuddy => modules.join("@tencent-ai/codebuddy-code/bin/codebuddy"),
         Agent::Pi => modules.join("@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
         Agent::Opencode => return opencode::npm_executable(&modules, arch),
         Agent::Grok | Agent::Agy => return None,
     };
     exe.is_file().then_some(exe)
+}
+
+fn spawn_node(
+    exe: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+    trace: Option<&Path>,
+) -> Result<(Proc, ChildStdout)> {
+    let path = env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v);
+    let node = path
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join(if cfg!(windows) { "node.exe" } else { "node" }))
+        .find(|p| p.is_file())
+        .context("the npm package requires node on PATH")?;
+    let mut node_args = vec![exe.to_string_lossy().into_owned()];
+    node_args.extend_from_slice(args);
+    Proc::spawn_with(&node, &node_args, cwd, env, trace)
 }
 
 pub fn home_dir() -> PathBuf {

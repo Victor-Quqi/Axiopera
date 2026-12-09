@@ -11,6 +11,7 @@ const CONTENT: &[u8] = include_bytes!("../plugins/axiopera/skills/axiopera/SKILL
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Host {
     Claude,
+    Codebuddy,
     Codex,
     Grok,
     Agy,
@@ -27,6 +28,7 @@ pub fn install(host: Host, force: bool, json: bool) -> i32 {
 fn install_into(home: &Path, host: Host, force: bool, json: bool) -> i32 {
     let hosts: &[Agent] = match host {
         Host::Claude => &[Agent::Claude],
+        Host::Codebuddy => &[Agent::Codebuddy],
         Host::Codex => &[Agent::Codex],
         Host::Grok => &[Agent::Grok],
         Host::Agy => &[Agent::Agy],
@@ -34,6 +36,7 @@ fn install_into(home: &Path, host: Host, force: bool, json: bool) -> i32 {
         Host::Opencode => &[Agent::Opencode],
         Host::All => &[
             Agent::Claude,
+            Agent::Codebuddy,
             Agent::Codex,
             Agent::Grok,
             Agent::Agy,
@@ -87,6 +90,7 @@ fn install_at(home: &Path, host: Agent, force: bool) -> Result<(PathBuf, bool)> 
     }
     let root = match host {
         Agent::Claude => ".claude",
+        Agent::Codebuddy => ".codebuddy",
         Agent::Codex => ".agents",
         Agent::Grok => ".grok",
         Agent::Agy => ".gemini/config",
@@ -141,6 +145,7 @@ mod tests {
         let home = Home::new();
         for (host, root) in [
             (Agent::Claude, ".claude"),
+            (Agent::Codebuddy, ".codebuddy"),
             (Agent::Codex, ".agents"),
             (Agent::Grok, ".grok"),
             (Agent::Agy, ".gemini/config"),

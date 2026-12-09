@@ -1,4 +1,4 @@
-axiopera: run other coding agents (claude, codex, grok, agy, pi, opencode) as your sub-agents.
+axiopera: run other coding agents (claude, codebuddy, codex, grok, agy, pi, opencode) as your sub-agents.
 
 Use axiopera for a different agent or model, or for work that must continue after your
 session ends.
@@ -9,6 +9,7 @@ session ends.
 @user `ssh host axiopera --caller "claude:$CLAUDE_CODE_SESSION_ID" inbox`. Claude Code, Codex and
 @user Grok keep the ID in CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID and GROK_SESSION_ID. AGY uses
 @user ANTIGRAVITY_CONVERSATION_ID, Pi uses PI_SESSION_ID and OpenCode v2 uses OPENCODE_SESSION_ID.
+@user CodeBuddy uses CODEBUDDY_SESSION_ID.
 @user An agent without a session ID generates a random ID once and keeps using it.
 
 Dispatch
@@ -16,7 +17,7 @@ Dispatch
   axiopera spawn claude --tier read --name review -f task.md
   Use --tier full with `spawn pi`, and --tier read or --tier full with `spawn opencode`.
   Tiers: read (read-only; requests needing approval are refused;
-              MCP: read-only tools only, none on Grok, Axiopera directory listing and communication tools on AGY and OpenCode; Grok shell: plain axiopera commands only),
+              MCP: read-only tools only, none on CodeBuddy or Grok, Axiopera directory listing and communication tools on AGY and OpenCode; Grok shell: plain axiopera commands only),
          work (default: the agent's own auto mode), full (the broadest access the backend offers).
   Options: --model, --effort, --name (use it instead of the ID), --cwd, --timeout 30m.
   Tasks share your working directory unless --cwd selects another; axiopera creates no copy.
@@ -33,6 +34,8 @@ Get results
 @claude exits, run `axiopera inbox`, and start `axiopera wait` again while sub-tasks still run.
 @claude Native subagents and teammates share their parent's inbox,
 @claude so all pass task IDs to wait and inbox.
+@codebuddy Keep one background shell running `axiopera wait` while tasks are active. When it exits,
+@codebuddy run `axiopera inbox` and restart the wait if tasks remain.
 @codex After spawning or resuming tasks, run `axiopera watch --status` unless it is already running.
 @codex Let your shell tool yield a background session so the user can see progress; the command
 @codex exits when no tasks run. Receive results as directed by spawn.

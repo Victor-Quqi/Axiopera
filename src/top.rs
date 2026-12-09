@@ -1340,7 +1340,7 @@ impl Block {
 /// in the task's directory from there.
 fn tool_call(name: &str, detail: &str, cwd: &str) -> (String, String) {
     let verb = match name.to_ascii_lowercase().as_str() {
-        "bash" | "shell" | "execute" => "Run",
+        "bash" | "powershell" | "shell" | "execute" => "Run",
         "read" => "Read",
         "edit" | "multiedit" => "Edit",
         "write" => "Write",
@@ -4817,6 +4817,14 @@ mod tests {
         );
         assert!(text.ends_with("\n\n• m25\n  └ Run c25"), "{text}");
         assert!(!text.contains("c5"), "{text}");
+    }
+
+    #[test]
+    fn powershell_tool_uses_the_shell_command_label() {
+        assert_eq!(
+            tool_call("PowerShell", "Get-ChildItem", ""),
+            ("Run".into(), "Get-ChildItem".into())
+        );
     }
 
     #[test]

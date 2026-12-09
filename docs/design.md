@@ -89,11 +89,13 @@ Windows 为每个 agent 建立 `KILL_ON_JOB_CLOSE` Job，禁止 breakaway。先�
 
 ## 身份与 IPC
 
+CodeBuddy 的 `CODEBUDDY_SESSION_ID` 区分主会话和原生子会话。派生后端进程时清理继承的会话、消息和工具上下文，保留配置目录及模型配置。CodeBuddy 初始化响应含账户令牌，协议日志略去控制响应。
+
 调用方没有 `AXIOPERA_TASK_ID` 时，使用宿主会话身份 `<host>:<session>`，没有宿主身份则视为终端前的用户 `user`。`identity::HOST_VARS` 之外的 agent 没有可识别的会话变量，Axiopera 无法把它与用户区分，因此它要用 `--caller` 指明会话；不指明时按用户处理，与终端共用收件箱，审批时也不受先读后批的限制。带有任务 ID 时，同时传递原生身份 `task:<id>/<host>:<session>`；daemon 核对任务记录中的后端和原生会话，将任务自身会话归一为 `task:<id>`，其他原生会话保留完整身份，各自收件。AGY 和 OpenCode 的任务 MCP 分别从调用的 `_meta` 读取 `antigravity.google/conversation_id` 和 `ai.opencode/sessionID`，与任务 ID 组合。仅携带任务 ID 的 MCP 调用使用 `task:<id>`。原生子 agent 共享宿主会话 ID 时仍共用收件箱，使用约定见[后端文档](backends.md#会话与消息)。
 
 完整调用方身份决定任务别名、收件游标和消息归属；其中的任务 ID 决定深度、权限上限、审批向上路由、整树取消和清理依赖。原生子 agent 属于所在的 Axiopera 任务，其派发的 Axiopera 任务继续计入原任务树。
 
-全局选项 `--caller` 直接给出调用方，供会话变量到不了 Axiopera 的调用使用，如经 ssh、容器调用和 Grok monitor 启动的命令，`identity::HOST_VARS` 之外的 agent 也用它与用户区分。取值为 `<名称>:<会话>` 或 `task:<id>[/<名称>:<会话>]`：名称由小写字母、数字和连字符组成，`task` 保留，会话为空时报错。环境中有任务 ID 时，任务部分始终取自环境，`<名称>:<会话>` 组合为 `task:<id>/<名称>:<会话>`，指向其他任务的值被拒绝。子 agent 免审批运行纯 `axiopera` 命令，`--caller` 若能换掉任务部分，read 档子 agent 就能以顶层身份派发更高档位的任务；去掉任务变量则需要不在放行范围内的命令。多个宿主变量同时存在时，沿祖先进程选择最近的宿主；无法匹配时按 `identity::HOST_VARS` 的顺序选择。
+全局选项 `--caller` 直接给出调用方，供会话变量到不了 Axiopera 的调用使用，如经 ssh、容器调用和 Grok monitor 启动的命令，`identity::HOST_VARS` 之外的 agent 也用它与用户区分。取值为 `<名称>:<会话>` 或 `task:<id>[/<名称>:<会话>]`：名称由小写字母、数字和连字符组成，`task` 保留，会话为空时报错。环境中有任务 ID 时，任务部分始终取自环境，`<名称>:<会话>` 组合为 `task:<id>/<名称>:<会话>`，指向其他任务的值被拒绝。子 agent 免审批运行纯 `axiopera` 命令，`--caller` 若能换掉任务部分，read 档子 agent 就能以顶层身份派发更高档位的任务；去掉任务变量则需要不在放行范围内的命令。多个宿主变量同时存在时，沿祖先进程选择最近的宿主；无法匹配时按 `identity::HOST_VARS` 的顺序选择。Windows 上经 `node.exe` 运行的 npm 宿主（如 Pi 或 npm 版 CodeBuddy）在祖先映像名中显示为 `node.exe`，嵌套在其他原生宿主中时不会优先匹配，可改用原生可执行文件或显式 `--caller`。
 
 Windows 使用命名管道，启用 `PIPE_REJECT_REMOTE_CLIENTS`；首个实例使用 `FILE_FLAG_FIRST_PIPE_INSTANCE`。DACL 给当前用户 SID 完全权限，给登录会话 SID 读写权限但不含 `FILE_CREATE_PIPE_INSTANCE`，因此同一会话的受限令牌可以连接，但不能为 daemon 的管道另建实例、截走连接。没有 daemon 时，受限进程仍能抢先创建同名管道，所以客户端连接后核对服务端进程：令牌受限或不属于当前用户时拒绝连接；客户端自身受限、无权查看时跳过核对。Unix 使用数据目录下的 `daemon/sock`，目录权限为 0700，接入后核对对端 uid。
 
@@ -101,7 +103,7 @@ Windows 使用命名管道，启用 `PIPE_REJECT_REMOTE_CLIENTS`；首个实例�
 
 daemon 在受限客户端上拒绝 `spawn`、`models`、带 `--tier` 的 `send`、`gc` 和 `daemon stop`。Windows 和 macOS 客户端在启动 daemon 或执行这些命令前也检查自身是否受限，在 sandbox 中不启动 daemon：否则 daemon 及其启动的子 agent 都留在 sandbox 里，daemon 也不再把同一 sandbox 中的调用方识别为受限。子 agent 不论是否受限，都不能执行 `gc`、`daemon stop`、`skill install` 和 `plugin cleanup`，前两项由 daemon 拒绝，后两项由客户端拒绝。
 
-- Windows 在收到第一行数据后模拟客户端身份，用 `IsTokenRestricted` 检查令牌；读取失败也按受限处理。
+- Windows 在收到第一行数据后模拟客户端身份，用 `IsTokenRestricted` 检查令牌；读取失败也按受限处理。不使用受限令牌的用户态沙箱（如 CodeBuddy 可选的 `tsbx.dll`）无法这样识别。
 - Linux 比较对端与 daemon 的 `NoNewPrivs`、`Seccomp_filters`，任一项更高就按受限处理。已带 `NoNewPrivs` 的容器中，只叠加 Landlock 而不增加 seccomp 的限制无法这样识别。客户端不检查自身：daemon 未运行、sandbox 又允许连接 socket 并写入数据目录时，客户端会在 sandbox 中启动 daemon，例如 Grok `--sandbox workspace` 且数据目录位于工作区内；Claude 放开 Unix socket 时也会启动，但 daemon 随该条命令结束。
 - macOS 使用 `sandbox_check(pid, NULL, 0)`。
 
@@ -129,7 +131,7 @@ daemon 用调用方经 IPC 传来的环境启动子 agent。环境只留在内�
 
 其中兄弟留言抄送、交接通知和调用方自己发起的取消不算新消息：不让 `wait` 返回，不触发推送和提醒，随下一次 `inbox` 一起交出。超时或其他调用方的取消仍算新消息。
 
-spawned、turn_started、steered、input_read、tool、tool_updated、said、file_changed、answered、approved、denied、withdrawn、blocked、notice、delivered 只写事件日志。`tool_updated` 按调用 ID 更新已有工具记录的名称与摘要，不增加调用计数或改变调用时间。`said` 是子 agent 写完的一段话，截到 500 个字符，换行记为 `↵`；每轮最后一段同时是结果，全文在 `turns/<n>.md`。`blocked` 在轮末汇总次数，避免每次拒绝都提醒主 agent。`notice` 是适配器发现的后端设置问题，原文附在下一条轮末结果上。改动文件取自后端事件。Pi 记录成功的 `edit`、`write` 工具调用，OpenCode 读取 `session.step.ended` 的文件列表。
+spawned、turn_started、steered、input_read、tool、tool_updated、said、file_changed、answered、approved、denied、withdrawn、blocked、notice、delivered 只写事件日志。`tool_updated` 按调用 ID 更新已有工具记录的名称与摘要，不增加调用计数或改变调用时间。`said` 是子 agent 写完的一段话，截到 500 个字符，换行记为 `↵`；每轮最后一段同时是结果，全文在 `turns/<n>.md`。`blocked` 在轮末汇总次数，避免每次拒绝都提醒主 agent。`notice` 是适配器发现的后端设置问题，原文附在下一条轮末结果上。改动文件取自后端事件。CodeBuddy 和 Pi 只记录成功完成的编辑与写入调用，OpenCode 读取 `session.step.ended` 的文件列表。
 
 `delivered` 记一次交付。`inbox`、`result` 或推送把内容交给调用方后，在涉及的每个任务的日志里各记一条：
 

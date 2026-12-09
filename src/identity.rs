@@ -9,8 +9,9 @@ pub const PI_NOTIFY_VAR: &str = "AXIOPERA_PI_NOTIFY";
 pub const PI_WATCH_VAR: &str = "AXIOPERA_PI_WATCH";
 
 /// Session variables hosts inject into their shell commands, and the caller prefix for each.
-pub const HOST_VARS: [(&str, &str); 6] = [
+pub const HOST_VARS: [(&str, &str); 7] = [
     ("CLAUDE_CODE_SESSION_ID", "claude"),
+    ("CODEBUDDY_SESSION_ID", "codebuddy"),
     ("CODEX_THREAD_ID", "codex"),
     ("GROK_SESSION_ID", "grok"),
     ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
@@ -21,9 +22,19 @@ pub const HOST_VARS: [(&str, &str); 6] = [
 /// Host identity variables a sub-agent must not inherit from its caller, including the
 /// credentials of a Claude Code session's inbox, and the client name the Codex app and IDE
 /// extension give their sessions.
-pub const STRIP_VARS: [&str; 18] = [
+pub const STRIP_VARS: [&str; 28] = [
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
+    "CODEBUDDY_SESSION_ID",
+    "CLAUDE_SESSION_ID",
+    "CODEBUDDY_CONVERSATION_REQUEST_ID",
+    "CODEBUDDY_CONVERSATION_MESSAGE_ID",
+    "CODEBUDDY_ROOT_REQUEST_ID",
+    "CODEBUDDY_TOOL_CALL_ID",
+    "CODEBUDDY_PROJECT_DIR",
+    "CODEBUDDY_SESSION_KIND",
+    "CODEBUDDY_OWNER_KEY",
+    "CODEBUDDY_TEAMMATE_OWNER_KEY",
     "CLAUDE_PID",
     "CLAUDE_CODE_ENTRYPOINT",
     "CODEX_THREAD_ID",
@@ -180,6 +191,7 @@ mod tests {
     #[test]
     fn native_children_keep_their_own_identity_and_task_ancestry() {
         for (var, host) in [
+            ("CODEBUDDY_SESSION_ID", "codebuddy"),
             ("CODEX_THREAD_ID", "codex"),
             ("GROK_SESSION_ID", "grok"),
             ("ANTIGRAVITY_CONVERSATION_ID", "agy"),

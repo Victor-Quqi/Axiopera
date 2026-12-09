@@ -4,7 +4,7 @@
 
 **Lighter, more efficient, easier agent collaboration with minimal setup changes.**
 
-Axiopera connects Claude Code, Codex, Grok Build, Antigravity CLI, Pi, and OpenCode v2.
+Axiopera connects Claude Code, CodeBuddy CLI, Codex, Grok Build, Antigravity CLI, Pi, and OpenCode v2.
 
 In Claude Code, ask:
 
@@ -36,7 +36,7 @@ You can also install it with `cargo install axiopera --locked`.
 axiopera skill install all
 ```
 
-Start a new session after installation. To install for just one agent, replace `all` with `claude`, `codex`, `grok`, `agy` (Antigravity CLI), `pi`, or `opencode`.
+Start a new session after installation. To install for just one agent, replace `all` with `claude`, `codebuddy`, `codex`, `grok`, `agy` (Antigravity CLI), `pi`, or `opencode`.
 
 **These sub-task notifications require a plugin**
 

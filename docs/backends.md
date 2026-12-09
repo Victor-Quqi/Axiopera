@@ -8,6 +8,7 @@
 
 | 后端 | read | work | full |
 |---|---|---|---|
+| CodeBuddy CLI | `default`，开放查询工具与 Bash、PowerShell 并放行 `axiopera` 命令，用户已有规则仍生效；关闭 MCP，其余需审批请求全部拒绝 | `auto`，分类器拒绝或失败时直接拒绝，用户禁用分类器时回落到 `default` | `bypassPermissions`，显式 `permissions.deny` 仍生效 |
 | Claude Code | `default`，移除 Edit、Write、NotebookEdit、Agent，通过 stdio 接审批 | `auto` | `bypassPermissions` |
 | Codex | `read-only`，`never`，reviewer 为 `user` | `workspace-write`，`on-request`，reviewer 为 `auto_review` | `danger-full-access`，`on-request`，reviewer 为 `user` |
 | Grok Build | ask 模式，移除写入、子 agent、工作流、定时任务、媒体生成和 MCP 入口 | `autoMode:true`、`yoloMode:false` | `yoloMode:true` |
@@ -23,7 +24,7 @@ AGY 1.5.11 的 ACP 默认权限模式会为用户在 `permissions.deny` 中明�
 
 read 档允许 Claude 和 Codex 使用标注 `readOnlyHint:true` 且没有 `destructiveHint:true` 的 MCP 工具。Claude 适配器在每次调用时查询 `mcp_status`，按完整工具名检查注解；查询失败或 10 秒未返回就拒绝。Codex 使用原生注解判断。Grok 隐藏 `search_tool`、`use_tool`，因为 `agentProfile.disallowedTools` 无法逐个禁用 MCP 工具，ACP 状态也不提供注解。
 
-Grok 的 work 档不限制内置文件工具写入项目外。Windows 上 Claude 和 Grok 没有生效的 OS sandbox；Codex 的限制取决于自身 sandbox 模式。命令规则、MCP 注解和 backend 的自动审查各自决定其负责的调用。
+Grok 的 work 档不限制内置文件工具写入项目外。Windows 上 Claude、Grok 和默认配置下的 CodeBuddy 没有生效的 OS sandbox；CodeBuddy 可选的 `tsbx.dll` 沙箱使用不受限令牌，Windows daemon 不会把其中的请求识别为受限客户端；Codex 的限制取决于自身 sandbox 模式。命令规则、MCP 注解和 backend 的自动审查各自决定其负责的调用。
 
 回连 daemon 的差异如下。受限客户端能连接时，仍受[IPC 操作限制](design.md#身份与-ipc)约束。
 
@@ -32,6 +33,8 @@ Grok 的 work 档不限制内置文件工具写入项目外。Windows 上 Claude
 | Codex Windows unelevated | 命名管道 DACL 允许受限令牌中的登录会话 SID，shell 可以连接 |
 | Codex Windows elevated | shell 以单独账户运行，找不到按当前用户命名的管道 |
 | Codex Linux 受限网络 | `connect()` 被拦截，shell 无法连接 Unix socket |
+| CodeBuddy Windows | 默认无 OS sandbox；启用可选 `tsbx.dll` 沙箱时命名管道可达且 `IsTokenRestricted` 为 false，daemon 按普通客户端处理 |
+| CodeBuddy Linux | `sandbox-cli` 设置 `NoNewPrivs=1`、`Seccomp=2`，Unix socket 可达 |
 | Claude Linux 启用 sandbox | socket 连接被拦截 |
 | Grok Linux 启用 sandbox | 可以连接，派发请求被 daemon 拒绝 |
 
@@ -43,6 +46,7 @@ work 档需要判定的操作交给各后端自己的自动判定，判定请求
 
 - Codex 的 auto_review 使用固定的审查模型：以 API key 登录时为 `gpt-5.6-luna`，否则为 `codex-auto-review`。会话模型的目录条目设置了 `auto_review_model_override` 时用它；provider 的模型目录中没有首选模型时才改用会话模型。自定义 provider 未配置模型目录时使用 Codex 内置目录，其中包含这两个模型。接口不提供审查模型时审查失败，操作被拒，不转为审批。可以让中转映射该模型名，或在 `model_catalog_json` 中为会话模型设置指向自身的 `auto_review_model_override`；顶层 `review_model` 不影响审查。
 - Windows 上未配置 Codex 的 Windows sandbox 时，Codex 把 `workspace-write` 降为 `read-only` 且不报错，没有命中规则的命令都要经过审查。
+- CodeBuddy 的 auto 分类器支持内置模型和自定义或外部模型回退。
 - Claude 的分类器默认使用 Sonnet 5，首次请求失败后改用会话模型；失败为 HTTP 401 时不改用，需要审查的操作全部被拒，不转为询问。会话模型不支持 auto 时，会话以 `default` 启动，非只读操作都经 `can_use_tool` 转来审批。
 - Grok 的分类器使用会话模型和端点。请求失败或超时时转为审批；返回内容无法解析时拒绝。
 
@@ -54,19 +58,20 @@ read 档按上述只读规则裁决，其他需要批准的请求直接拒绝。
 
 | 后端 | 转发的请求 | 单次应答 |
 |---|---|---|
+| CodeBuddy | `can_use_tool` | 单次批准返回 `allowed:true` 与 `updatedInput`，拒绝返回 `allowed:false` 与 `reason` |
 | Claude | `can_use_tool` | allow 或 deny，不写 `updatedPermissions` |
 | Codex | `item/commandExecution/requestApproval`、`item/fileChange/requestApproval`、`item/permissions/requestApproval` | accept、decline 或仅本轮的 permissions |
 | Grok | `session/request_permission` | allow-once 或 reject-once |
 | AGY | `session/request_permission`，按会话和工具调用区分 | allow-once 或 reject-once，原生子 agent 的审批注明子会话 ID |
 | OpenCode v2 | 当前会话及后台原生子任务中等待裁决的 permission 请求 | full 转发一次性批准或拒绝，read 中需要审批的调用直接拒绝 |
 
-Claude 其他 control request 返回 unsupported。Codex 的 MCP elicitation 返回 decline，`requestUserInput` 返回空 answers。Grok 其他请求直接拒绝。上述情况均记为 `blocked`，由轮末汇总。
+CodeBuddy 和 Claude 的其他 control request 返回 unsupported。Codex 的 MCP elicitation 返回 decline，`requestUserInput` 返回空 answers。Grok 其他请求直接拒绝。上述情况均记为 `blocked`，由轮末汇总。
 
 托管 Pi 扩展的选择、确认、输入和编辑对话框，以及 OpenCode 的交互表单，均由适配器取消并记为 `blocked`。向父会话提问时，Pi 子任务运行 `axiopera ask`，OpenCode 子任务可调用 MCP 的 `ask` 工具。
 
 Codex decline 不能带拒绝理由，适配器另用 steer 送入理由。Grok 通过 `_meta.followup_message` 传理由。各家要求持久化规则的批准选项均不使用。
 
-Codex 不再等待某个请求的应答时发出 `serverRequest/resolved`，应答之后也会发出；0.167 起，网络审批对应的请求在裁决前结束时同样发出。转发的请求尚无裁决时，适配器撤回它：不应答，也不送入拒绝理由。
+Codex 不再等待某个请求的应答时发出 `serverRequest/resolved`，应答之后也会发出；0.167 起，网络审批对应的请求在裁决前结束时同样发出。CodeBuddy 撤回待决的 `can_use_tool` 时发出 `control_cancel_request`。转发的请求尚无裁决时，适配器撤回它：不应答，也不送入拒绝理由。
 
 后端自己拒绝且没有请求批准的操作，按原生错误返回给子 agent。适配器通过 Claude 的 `permission_denials`、Codex 的 auto-review 结果、Grok 工具错误中的 `Auto mode blocked this action` 识别并记录。
 
@@ -74,15 +79,18 @@ AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP�
 
 ## 可执行文件与配置继承
 
-显式 `agents.<name>.path` 优先。Grok 其次查找 `GROK_HOME/bin`，省略 home 时使用 `~/.grok/bin`；其他情况查调用方 PATH。Windows 在 PATH 下寻找 `.exe`，遇到 Claude、Codex 和 OpenCode 的 npm `.cmd` 入口时，按包布局定位原生 `.exe`。Pi 的 npm 入口使用调用方 PATH 中的 Node 运行包内脚本。Unix 使用 PATH 中的命令。
+显式 `agents.<name>.path` 优先。Grok 其次查找 `GROK_HOME/bin`，省略 home 时使用 `~/.grok/bin`；其他情况查调用方 PATH。Windows 在 PATH 下寻找 `.exe`，遇到 Claude、Codex 和 OpenCode 的 npm `.cmd` 入口时，按包布局定位原生 `.exe`。CodeBuddy 在 Windows 上通过调用方 PATH 中的 Node（>=18.20.8）启动 npm 包的 `bin/codebuddy`。PATH 查找失败后，Windows 查 `%LOCALAPPDATA%\CodeBuddy\bin\codebuddy.exe`，Unix 查 `~/.local/bin/codebuddy`。Pi 的 npm 入口使用调用方 PATH 中的 Node 运行包内脚本。Unix 使用 PATH 中的命令。
 
 子 agent 使用原生 CLI 的登录、模型、MCP 和规则配置。Axiopera 不写入用户的 agent 配置，只通过单次参数及线程配置覆盖需要的选项：
 
+- CodeBuddy 每档附加 `--allowedTools "Bash(axiopera *)" "PowerShell(axiopera *)"`，headless 仅启动已批准的项目 `.mcp.json` 服务器。read 档另用 `--strict-mcp-config` 和空服务器列表隔离全部 MCP 配置。
 - Claude 每档附加 `--allowedTools "Bash(axiopera *)"`，不清空 setting sources。未在原生客户端批准的项目 `.mcp.json` 服务器，通过单次 `disabledMcpjsonServers` 关闭。
 - Grok 设置 `GROK_CLAUDE_{MCPS,HOOKS,SKILLS,RULES,AGENTS}_ENABLED=0`，关闭这些 Claude 配置导入。Grok 自身权限配置仍生效。
 - Codex 在线程中设置 reviewer、sandbox 和 MCP；读取配置时只取所需的 MCP 服务器名。
 
 ## 模型查询
+
+CodeBuddy 通过 `initialize` 取 `currentModelId` 与模型列表，再通过 `get_available_models` 取原生 ID、别名、禁用状态和推理档位。查询进程关闭持久化、MCP 和 hook。配置强度取 CodeBuddy 配置目录中 `settings.json` 的 `reasoningEffort`，仅在当前模型声明支持该档位时记为 `native_effort`。
 
 Pi 和 OpenCode 的模型 ID 都使用 `provider/model`。Pi 从 RPC 读取模型和思考档位，在托管进程中等待支持动态发现的 provider 刷新目录，最终选择取自 `get_state`。`models.json` 读取失败、JSON 语法有误或字段不符合 schema 时，模型查询和任务日志显示错误类别，其他可用模型仍可派发。RPC 启动失败时，错误会从标准错误中提取可识别的模型选择诊断。OpenCode 拒绝已禁用的模型时会给出完整 ID。
 
@@ -99,6 +107,8 @@ Claude 的 `resolvedModel` 保留为 `resolved_model`，缺失时只显示原 ID
 Claude 查询使用 `--no-session-persistence`，通过单次参数关闭 hook 和 MCP 启动。Codex、Grok 查询不创建线程或会话。进程退出、查询结束或超时后回收进程树。目录来源和账号调用权限由各后端管理，Axiopera 不额外推断。
 
 ## 会话与消息
+
+CodeBuddy 用 stream-json 的 `user` 开轮，收到 `system/init` 后登记会话 ID 与文件位置（相对 `CODEBUDDY_CONFIG_DIR` 按任务目录解析），运行中以 `steer` 追加消息，等待工具审批时也能接收。`steered:false` 且原因为 `idle` 时转为开新轮。`isReplay:true` 回显优先按消息 UUID 确认消费，缺少匹配时按文本块匹配。写文件工具只在收到非错误的 `tool_result` 后记入改动文件。`interrupt` 指明会话 ID。后台任务按 `task_id` 跟踪，`task_updated` 同时检查 `status` 与 `patch.status` 的终态（含 `stopped`），后台唤醒的 `system/init` 或 `task_notification` 开启后续轮次。
 
 Pi 用 RPC 的 `prompt` 开轮，运行中追加消息用 `streamingBehavior:"steer"`。取消时清空待投队列并中断执行。原生会话 ID 和 JSONL 路径取自 `get_state`。托管 Pi 根据两款[已验证的 subagent 插件](verification.md#依据)返回的任务 ID 和完成消息跟踪后台工作，保留进程并记录插件唤醒后的下一轮。
 
@@ -141,12 +151,13 @@ Grok 工具开始事件提供工具名和原始参数，后续更新可补齐规
 
 并发续接同一会话时，Claude 和 Grok 可以出现各自写入、互相看不到新轮次的情况，Codex 则拒绝第二个 writer。Axiopera 在空闲时释放进程，续接前检查[原生会话是否已被接管](design.md#进程与任务)。
 
-Codex、Grok、AGY 和 OpenCode 的原生子会话，以及 Pi 自带 subagent 示例和两款已验证社区插件的子进程，都有独立会话 ID。Axiopera 按会话隔离收件箱。由托管任务派生的原生子会话仍受外层任务的权限和深度限制。Claude 主 agent 与内置子 agent 共享原生会话身份，所有参与者都应使用带任务 ID 的 `wait`、`inbox`，避免取走彼此的消息。
+CodeBuddy、Codex、Grok、AGY 和 OpenCode 的原生子会话，以及 Pi 自带 subagent 示例和两款已验证社区插件的子进程，都有独立会话 ID。Axiopera 按会话隔离收件箱。由托管任务派生的原生子会话仍受外层任务的权限和深度限制。Claude 主 agent 与内置子 agent 共享原生会话身份，所有参与者都应使用带任务 ID 的 `wait`、`inbox`，避免取走彼此的消息。
 
 ## 宿主通知
 
 | 宿主 | 本轮结束后 | 本轮进行中 | 方式 |
 |---|---|---|---|
+| CodeBuddy TUI | 自动开启一轮 | 后台 shell 完成通知送达 | 后台运行 `wait`，退出后运行 `inbox` |
 | Claude Code，含 VS Code 扩展 | 自动开启一轮 | 下一次工具调用前送达 | 后台运行 `wait`，退出后 `inbox` |
 | AGY | 后台 `wait` 完成后自动开新一轮 | 可在当前命令结束后、下一项工作开始前调用 `inbox` | 后台运行 `axiopera wait`，收到完成消息后运行 `axiopera inbox` |
 | Grok | 自动开启一轮 | 用 monitor 时下一次工具调用后送达；后台命令等本轮结束 | 用 monitor 运行 `watch`，再 `inbox` |

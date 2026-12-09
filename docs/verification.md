@@ -90,6 +90,19 @@ Windows 上，Pi full 和 OpenCode read/full 使用 `gpt-6.1-terra` 验证文件
 
 问题回执和回答队列由 `question_receipts_match_the_task_answer_route` 覆盖；Grok 宿主及子任务的收件指引由 `grok_spawn_receipts_use_the_callers_monitor` 覆盖。
 
+## CodeBuddy CLI 2.190.0
+
+依据为 `@tencent-ai/codebuddy-code@2.190.0` 源码及隔离临时目录中的 Windows 11 与 WSL2 Ubuntu 实测探针（使用本地 mock HTTP 端点，测试后全部清理），关键协议分支由 Rust 单元测试覆盖。
+
+| 范围 | 依据与结果 |
+|---|---|
+| stream-json 与会话 | 验证 `-p --input-format stream-json --output-format stream-json --verbose --replay-user-messages`、`--session-id` / `--resume` 跨进程续接切档、`system/init` 携带 `session_id` 与 `model`、会话路径 `<config>/projects/<slug>/<id>.jsonl` 的路径规范化与超长 djb2 base36 哈希；回归测试见 `src/agent/codebuddy.rs` 的 `tier_session_and_model_arguments`、`native_session_slugs_preserve_unicode_and_hash_long_names`。 |
+| 审批、撤回与文件记录 | 验证 `can_use_tool` 自动下发、单次应答格式 `allowed` / `updatedInput` / `reason`、`control_cancel_request` 撤回待决审批、`tool_result` 的 `is_error` 标记及未批准 `.mcp.json` 在 headless 中不自动启动；回归测试见 `src/agent/codebuddy.rs` 的 `protocol_routes_approvals_and_accepts_steer_while_waiting`、`edit_tools_record_file_changed_only_after_successful_tool_result`。 |
+| 中途消息与后台任务 | 验证运行中及等待 `can_use_tool` 审批期间 `steer` 生效、空闲返回 `steered:false` + `reason:"idle"`、`isReplay:true` 按 `uuid` 回显、后台任务 `task_started` / `task_updated` / `task_notification` 及 `drainWait` 自动开续轮；回归测试见 `src/agent/codebuddy.rs` 的 `replay_prefers_uuid_and_background_notifications_wake_once`、`steer_status_and_one_shot_permissions`。 |
+| 模型目录与脱敏 | 验证 `initialize` 返回 `currentModelId`、`models` 及需省略的 `account.token`，`get_available_models` 返回 `rawModels`（含 `aliases`、`disabled`、`reasoning.supportedEfforts`）；回归测试见 `src/agent/models.rs` 的 `codebuddy_queries_current_model_aliases_and_reasoning`、`codebuddy_native_effort_only_reports_efforts_supported_by_current_model`。 |
+| 宿主身份与唤醒 | 验证原生 `Agent` 子任务 shell 持有独立 `CODEBUDDY_SESSION_ID`，TUI 空闲与忙碌状态下后台 shell `axiopera wait` 均能唤醒宿主；回归测试见 `src/identity.rs`、`src/daemon/tests.rs`。 |
+| 沙箱与 IPC | Windows 实测 `@tencent-ai/sandbox-cli-win32-x64`（`tsbx.dll`）：默认未启用，启用时命名管道可达且 `IsTokenRestricted` 为 false、非 AppContainer；WSL2 Ubuntu 实测 `@tencent-ai/sandbox-cli-linux-x64`：设置 `NoNewPrivs=1`、`Seccomp=2`，Unix socket 可达。 |
+
 ## Antigravity CLI 1.5.11
 
 Windows 11 上的原生 CLI 与 Axiopera 任务验证结果如下。

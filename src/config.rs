@@ -21,6 +21,7 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct Agents {
     pub claude: AgentConfig,
+    pub codebuddy: AgentConfig,
     pub codex: AgentConfig,
     pub grok: AgentConfig,
     pub agy: AgentConfig,
@@ -41,6 +42,7 @@ impl Agents {
     pub fn get(&self, agent: Agent) -> &AgentConfig {
         match agent {
             Agent::Claude => &self.claude,
+            Agent::Codebuddy => &self.codebuddy,
             Agent::Codex => &self.codex,
             Agent::Grok => &self.grok,
             Agent::Agy => &self.agy,

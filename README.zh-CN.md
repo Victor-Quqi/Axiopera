@@ -4,7 +4,7 @@
 
 **更轻量、更高效、更易用，低侵入性的 agent 协作工具**
 
-Axiopera 支持 Claude Code、Codex、Grok Build、Antigravity CLI、Pi 和 OpenCode v2 互相派发任务。
+Axiopera 支持 Claude Code、CodeBuddy CLI、Codex、Grok Build、Antigravity CLI、Pi 和 OpenCode v2 互相派发任务。
 
 你可以在 Claude Code 中说：
 
@@ -36,7 +36,7 @@ Axiopera 支持 Claude Code、Codex、Grok Build、Antigravity CLI、Pi 和 Open
 axiopera skill install all
 ```
 
-装好后新开会话即可使用。只给某个 agent 安装时，把 `all` 换成 `claude`、`codex`、`grok`、`agy`（Antigravity CLI）、`pi` 或 `opencode`。
+装好后新开会话即可使用。只给某个 agent 安装时，把 `all` 换成 `claude`、`codebuddy`、`codex`、`grok`、`agy`（Antigravity CLI）、`pi` 或 `opencode`。
 
 **以下两种子任务提醒需要插件**
 

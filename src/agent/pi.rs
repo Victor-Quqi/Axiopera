@@ -374,19 +374,7 @@ fn spawn(
     trace: Option<&Path>,
 ) -> Result<(Proc, ChildStdout)> {
     if exe.extension().is_some_and(|ext| ext == "js") {
-        let path = env
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-            .map(|(_, v)| v);
-        let node = path
-            .into_iter()
-            .flat_map(std::env::split_paths)
-            .map(|dir| dir.join(if cfg!(windows) { "node.exe" } else { "node" }))
-            .find(|p| p.is_file())
-            .context("Pi's npm package requires node on PATH")?;
-        let mut node_args = vec![exe.to_string_lossy().into_owned()];
-        node_args.extend_from_slice(args);
-        Proc::spawn_with(&node, &node_args, cwd, env, trace)
+        super::spawn_node(exe, args, cwd, env, trace)
     } else {
         Proc::spawn_with(exe, args, cwd, env, trace)
     }
