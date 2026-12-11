@@ -7,6 +7,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -462,6 +463,29 @@ struct Scroll {
     top: Option<usize>,
     end: usize,
     page: usize,
+    /// Where each row of the last page drawn came from. Rows come and go above a paused page,
+    /// as the oldest of the log are dropped for new ones: the page stays on what it showed.
+    keys: Vec<RowKey>,
+}
+
+/// Where a row of a task's conversation comes from, and its place among the rows from there.
+type RowKey = (Origin, usize);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Origin {
+    /// What waits for someone, past what stays under the title, by a hash of its row: one
+    /// before it may be resolved.
+    Waiting(u64),
+    /// The task text.
+    Task,
+    /// An entry of the log, by the sequence number of the event it came from. The latest
+    /// result keeps that of its message once the message is dropped.
+    Logged(u64),
+    /// The line that begins a turn, by the sequence number of its event: a turn resumed
+    /// after an interruption has the same number.
+    Turn(u64),
+    /// The latest result, by its turn, when the message it was is not known.
+    Result(u32),
 }
 
 impl Scroll {
@@ -484,7 +508,8 @@ impl Scroll {
         };
     }
 
-    fn rows(&mut self, rows: Vec<Vec<Seg>>, height: usize) -> Vec<Vec<Seg>> {
+    fn rows(&mut self, rows: Vec<Vec<Seg>>, keys: Vec<RowKey>, height: usize) -> Vec<Vec<Seg>> {
+        debug_assert_eq!(rows.len(), keys.len());
         let total = rows.len();
         // Leave one line for position and navigation; a one-line body still shows content.
         let footer = height > 1;
@@ -492,8 +517,23 @@ impl Scroll {
         self.page = room.max(1);
         self.end = total.saturating_sub(room);
         if let Some(top) = &mut self.top {
+            // The first row it showed that is still there stays first. When none is, they
+            // were dropped together, the oldest of the log: what follows the last row still
+            // there before them comes first.
+            let now: HashMap<&RowKey, usize> =
+                keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
+            let (before, after) = self.keys.split_at((*top).min(self.keys.len()));
+            *top = match after.iter().find_map(|k| now.get(k)) {
+                Some(&at) => at,
+                None => before
+                    .iter()
+                    .rev()
+                    .find_map(|k| now.get(k))
+                    .map_or(0, |at| at + 1),
+            };
             *top = (*top).min(self.end);
         }
+        self.keys = keys;
         let top = self.top.unwrap_or(self.end);
         let mut shown: Vec<_> = rows.into_iter().skip(top).take(room).collect();
         if footer {
@@ -1094,13 +1134,16 @@ impl View {
         head.extend(waiting);
 
         // What it was given first, then what its agent said and did, in that order.
-        let mut blocks: Vec<(u64, Block)> = Vec::new();
+        let mut blocks: Vec<(u64, Origin, Block)> = Vec::new();
         let prompt = || Some((tail.prompt.as_ref()?, self.store.prompt_path(id)));
         let first = tail.first.as_ref().map(|(t, f)| (t, f.clone()));
         match first.or_else(prompt) {
-            Some((text, file)) => blocks.push((0, Block::task(text.shown(), Some(file)))),
+            Some((text, file)) => {
+                blocks.push((0, Origin::Task, Block::task(text.shown(), Some(file))))
+            }
             None if tail.log.is_empty() => blocks.push((
                 0,
+                Origin::Task,
                 Block::task(
                     vec!["not recorded: spawned before axiopera kept it".into()],
                     None,
@@ -1141,32 +1184,33 @@ impl View {
                 )),
                 What::Given { text, file, .. } => Block::task(text.shown(), Some(file.clone())),
             };
-            blocks.push((l.at, block));
+            let origin = match l.what {
+                What::Turn(_) => Origin::Turn(l.seq),
+                _ => Origin::Logged(l.seq),
+            };
+            blocks.push((l.at, origin, block));
         }
         if let Some(r) = result(t.turns).filter(|_| !result_shown) {
             let at = match tail.ended_ms {
                 0 => t.updated_ms,
                 at => at,
             };
-            blocks.push((at, as_result(t.turns, r)));
+            let origin = match tail.result_seq {
+                Some((n, seq)) if n == t.turns => Origin::Logged(seq),
+                _ => Origin::Result(t.turns),
+            };
+            blocks.push((at, origin, as_result(t.turns, r)));
         }
-        blocks[given..].sort_by_key(|(at, _)| *at);
-        // Tool calls in a row go together.
-        let mut merged: Vec<Block> = Vec::new();
-        for (_, b) in blocks {
+        blocks[given..].sort_by_key(|(at, ..)| *at);
+        // Tool calls in a row go together, each keeping where it came from.
+        let mut merged: Vec<(Vec<Origin>, Block)> = Vec::new();
+        for (_, origin, b) in blocks {
             match (merged.last_mut(), b) {
-                (Some(Block::Tools(rows)), Block::Tools(more)) => rows.extend(more),
-                (_, b) => merged.push(b),
-            }
-        }
-        let mut blocks = merged;
-        if size.is_none() {
-            // The latest messages, with the tool calls and turns between them.
-            let said: Vec<usize> = (given..blocks.len())
-                .filter(|&i| matches!(blocks[i], Block::Text { .. }))
-                .collect();
-            if said.len() > PLAIN_MESSAGES {
-                blocks.drain(given..said[said.len() - PLAIN_MESSAGES]);
+                (Some((origins, Block::Tools(rows))), Block::Tools(more)) => {
+                    origins.push(origin);
+                    rows.extend(more);
+                }
+                (_, b) => merged.push((vec![origin], b)),
             }
         }
         let mut lines = head;
@@ -1186,14 +1230,38 @@ impl View {
                 let more = format!("{:8}…and {} more above the conversation", "", body.len());
                 lines.push(vec![(more, DIM)]);
             }
-            for b in &blocks {
-                if !matches!(b, Block::Tools(_)) {
-                    body.push(vec![]);
+            let mut keys: Vec<RowKey> = body
+                .iter()
+                .map(|row| {
+                    let mut hash = DefaultHasher::new();
+                    row.iter().for_each(|(text, _)| text.hash(&mut hash));
+                    (Origin::Waiting(hash.finish()), 0)
+                })
+                .collect();
+            for (origins, b) in &merged {
+                let rows = b.rows(Some(width), &cwd);
+                match b {
+                    // One row each.
+                    Block::Tools(_) => keys.extend(origins.iter().map(|&o| (o, 0))),
+                    _ => {
+                        body.push(vec![]);
+                        keys.extend((0..=rows.len()).map(|i| (origins[0], i)));
+                    }
                 }
-                body.extend(b.rows(Some(width), &cwd));
+                body.extend(rows);
             }
-            lines.extend(scroll.rows(body, height.saturating_sub(lines.len())));
+            lines.extend(scroll.rows(body, keys, height.saturating_sub(lines.len())));
             return finish(&lines, size);
+        }
+        let mut blocks: Vec<Block> = merged.into_iter().map(|(_, b)| b).collect();
+        if size.is_none() {
+            // The latest messages, with the tool calls and turns between them.
+            let said: Vec<usize> = (given..blocks.len())
+                .filter(|&i| matches!(blocks[i], Block::Text { .. }))
+                .collect();
+            if said.len() > PLAIN_MESSAGES {
+                blocks.drain(given..said[said.len() - PLAIN_MESSAGES]);
+            }
         }
         match size {
             None => {
@@ -1931,6 +1999,9 @@ struct Tail {
     words: Option<(String, u64)>,
     /// What the agent said and did lately, oldest first.
     log: VecDeque<Logged>,
+    /// The turn whose last message was the latest to be known, and that message's event
+    /// sequence number.
+    result_seq: Option<(u32, u64)>,
     /// Approval requests of the current turn without a decision, with their summaries.
     approvals: Vec<(String, String)>,
     /// How the last turn or the task ended badly: a label and the text.
@@ -1958,6 +2029,7 @@ impl Tail {
             tool_calls: 0,
             words: None,
             log: VecDeque::new(),
+            result_seq: None,
             approvals: Vec::new(),
             stop: None,
             prompt: None,
@@ -2071,23 +2143,23 @@ impl Tail {
                 self.stop = None;
                 let n = turn();
                 if let Some(n) = n.filter(|n| *n > 1) {
-                    self.log(e.ts, What::Turn(n));
+                    self.log(e.seq, e.ts, What::Turn(n));
                 }
                 for l in queued {
                     if let What::Given { text, file, .. } = l.what {
                         let queued = false;
-                        self.log(e.ts, What::Given { text, file, queued });
+                        self.log(l.seq, e.ts, What::Given { text, file, queued });
                     }
                 }
                 match n {
                     Some(1) => self.first = message().filter(|(t, _)| !t.lines.is_empty()),
-                    Some(_) => self.given(e.ts, false, message),
+                    Some(_) => self.given(e.seq, e.ts, false, message),
                     None => {}
                 }
             }
             "steered" => {
                 let queued = e.data.get("queued") == Some(&Value::Bool(true));
-                self.given(e.ts, queued, message);
+                self.given(e.seq, e.ts, queued, message);
             }
             "turn_ended" => {
                 // A turn not seen to begin, as one an agent began by itself unreported and
@@ -2101,14 +2173,14 @@ impl Tail {
                 // Its last message, if said in it, is its result. One that is already a result
                 // was said in a turn before, in the same millisecond as this began.
                 let since = self.started_ms;
-                let last = self.log.iter_mut().rev().take_while(|l| l.at >= since);
-                if let Some(What::Said {
-                    turn: of @ None, ..
-                }) = last
-                    .map(|l| &mut l.what)
-                    .find(|w| matches!(w, What::Said { .. }))
+                let mut last = self.log.iter_mut().rev().take_while(|l| l.at >= since);
+                if let Some(l) = last.find(|l| matches!(l.what, What::Said { .. }))
+                    && let What::Said {
+                        turn: of @ None, ..
+                    } = &mut l.what
                 {
                     *of = turn();
+                    self.result_seq = turn().map(|n| (n, l.seq));
                 }
                 if e.data.get("ok") == Some(&Value::Bool(false)) {
                     self.stop = Some(("error", text("error").into()));
@@ -2124,7 +2196,7 @@ impl Tail {
                 }
                 self.words = Some((text("text").into(), e.ts));
                 let text = text("text").into();
-                self.log(e.ts, What::Said { text, turn: None });
+                self.log(e.seq, e.ts, What::Said { text, turn: None });
             }
             "tool" => {
                 if !self.in_turn {
@@ -2133,6 +2205,7 @@ impl Tail {
                 self.tool_calls += 1;
                 let (name, detail) = (text("name").into(), text("detail").into());
                 self.log(
+                    e.seq,
                     e.ts,
                     What::Tool {
                         id: text("id").into(),
@@ -2184,22 +2257,32 @@ impl Tail {
 
     /// A message given to the agent, unless it is not kept: given before the daemon kept
     /// them.
-    fn given(&mut self, at: u64, queued: bool, message: impl FnOnce() -> Option<(Text, PathBuf)>) {
+    fn given(
+        &mut self,
+        seq: u64,
+        at: u64,
+        queued: bool,
+        message: impl FnOnce() -> Option<(Text, PathBuf)>,
+    ) {
         if let Some((text, file)) = message().filter(|(t, _)| !t.lines.is_empty()) {
-            self.log(at, What::Given { text, file, queued });
+            self.log(seq, at, What::Given { text, file, queued });
         }
     }
 
-    fn log(&mut self, at: u64, what: What) {
+    /// `seq` is that of the event the entry came from.
+    fn log(&mut self, seq: u64, at: u64, what: What) {
         if self.log.len() == LOGGED {
             self.log.pop_front();
         }
-        self.log.push_back(Logged { at, what });
+        self.log.push_back(Logged { seq, at, what });
     }
 }
 
 /// What a task's agent said or did, or a turn it began, as its events tell.
 struct Logged {
+    /// The sequence number of the event it came from: a message waiting for a turn keeps it
+    /// when the turn begins.
+    seq: u64,
     at: u64,
     what: What,
 }
@@ -4404,6 +4487,138 @@ mod tests {
         assert!(draw(&mut ui, &mut view)[0].contains("is gone"));
         ui.press(Key::Back, &view, NOW);
         assert!(ui.open.is_none());
+    }
+
+    #[test]
+    fn paused_task_pages_stay_put_while_the_oldest_entries_are_dropped() {
+        let h = home();
+        let store = Store::new(&h.0);
+        store.save_prompt("t1", "Read the files.").unwrap();
+        store
+            .save(&task("t1", "user", "running", NOW, json!({})))
+            .unwrap();
+        let call = |seq: u64, name: String| {
+            let detail = json!({"id": name, "name": "Read", "detail": name});
+            event(seq, 100_000 - seq, "t1", "tool", detail)
+        };
+        let mut seq = 0;
+        let mut add = |store: &Store, n: usize| {
+            for _ in 0..n {
+                store.append(&call(seq, format!("file-{seq:04}"))).unwrap();
+                seq += 1;
+            }
+        };
+        // More calls than are kept: each new one drops the oldest.
+        add(&store, LOGGED + 20);
+        let mut view = View::new(&h.0, false);
+        view.refresh();
+        let mut ui = Ui {
+            open: Some("t1".into()),
+            keys: true,
+            ..Ui::default()
+        };
+        let draw = |ui: &mut Ui, view: &mut View| {
+            ui.draw(view, NOW, (80, 8))
+                .iter()
+                .map(|s| strip_sgr(s))
+                .collect::<Vec<_>>()
+        };
+        draw(&mut ui, &mut view);
+        for _ in 0..5 {
+            ui.press(Key::PageUp, &view, NOW);
+        }
+        let paused = draw(&mut ui, &mut view);
+        assert!(paused[1].contains("file-0284"), "{paused:#?}");
+        add(&store, 3);
+        view.refresh();
+        assert_eq!(paused[1..7], draw(&mut ui, &mut view)[1..7]);
+
+        // All it showed is dropped at once: the oldest kept comes first, under the task text.
+        add(&store, LOGGED);
+        view.refresh();
+        let frame = draw(&mut ui, &mut view);
+        assert!(frame[1].contains("file-0323"), "{frame:#?}");
+        assert!(frame[7].contains("3–8/302 paused"), "{frame:#?}");
+        // Its first row is dropped: the next one kept comes first.
+        add(&store, 2);
+        view.refresh();
+        let frame = draw(&mut ui, &mut view);
+        assert!(frame[1].contains("file-0325"), "{frame:#?}");
+    }
+
+    #[test]
+    fn paused_task_pages_keep_messages_that_move_or_outlive_their_entries() {
+        let h = home();
+        let store = Store::new(&h.0);
+        let block = |name: &str| {
+            let lines: Vec<String> = (0..10).map(|i| format!("{name}-{i:02}")).collect();
+            format!("```\n{}\n```", lines.join("\n"))
+        };
+        store
+            .save(&task("t1", "user", "running", NOW, json!({"turns": 1})))
+            .unwrap();
+        store.save_prompt("t1", "Read the files.").unwrap();
+        store.save_turn("t1", 1, &block("result")).unwrap();
+        store.save_message("t1", 3, &block("queued")).unwrap();
+        for e in [
+            event(0, 200_000, "t1", "turn_started", json!({"turn": 1})),
+            event(1, 190_000, "t1", "said", json!({"text": "result-00"})),
+            event(
+                2,
+                190_000,
+                "t1",
+                "turn_ended",
+                json!({"turn": 1, "ok": true}),
+            ),
+            event(3, 180_000, "t1", "steered", json!({"queued": true})),
+        ] {
+            store.append(&e).unwrap();
+        }
+        let mut view = View::new(&h.0, false);
+        view.refresh();
+        let mut ui = Ui {
+            open: Some("t1".into()),
+            keys: true,
+            ..Ui::default()
+        };
+        let draw = |ui: &mut Ui, view: &mut View| {
+            ui.draw(view, NOW, (80, 8))
+                .iter()
+                .map(|s| strip_sgr(s))
+                .collect::<Vec<_>>()
+        };
+        draw(&mut ui, &mut view);
+        ui.press(Key::Up, &view, NOW);
+        ui.press(Key::Up, &view, NOW);
+        let paused = draw(&mut ui, &mut view);
+        assert!(paused[1].contains("queued-"), "{paused:#?}");
+        // The next turn begins with the queued message: its line goes above it.
+        store
+            .append(&event(4, 170_000, "t1", "turn_started", json!({"turn": 2})))
+            .unwrap();
+        view.refresh();
+        let frame = draw(&mut ui, &mut view);
+        assert!(
+            frame[1..7].iter().all(|s| !s.contains("turn 2")),
+            "{frame:#?}"
+        );
+        assert_eq!(paused[1..7], frame[1..7]);
+
+        // The result's message is dropped, and the result comes on its own in its place.
+        ui.press(Key::Home, &view, NOW);
+        for _ in 0..4 {
+            ui.press(Key::Down, &view, NOW);
+        }
+        let paused = draw(&mut ui, &mut view);
+        assert!(paused[1].contains("result-"), "{paused:#?}");
+        for seq in 5..5 + LOGGED as u64 {
+            let detail = json!({"id": seq.to_string(), "name": "Read", "detail": "file"});
+            store
+                .append(&event(seq, 160_000 - seq, "t1", "tool", detail))
+                .unwrap();
+        }
+        view.refresh();
+        assert_eq!(paused[1..7], draw(&mut ui, &mut view)[1..7]);
     }
 
     #[test]
