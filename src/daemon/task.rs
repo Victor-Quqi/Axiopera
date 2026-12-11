@@ -1214,6 +1214,23 @@ mod timeout_tests {
         assert!(execution_deadline(None).is_none());
     }
 
+    #[test]
+    fn parent_timeout_skips_idle_child_and_interrupts_running_grandchild() {
+        let f = fixture_with(&[
+            json!({"id": "child", "parent": "task:test"}),
+            json!({"id": "grandchild", "parent": "task:child"}),
+        ]);
+        f.d.try_update("grandchild", |t| t.status = Status::Running)
+            .unwrap();
+
+        f.d.interrupt_children("test");
+
+        let st = f.d.lock();
+        assert_eq!(st.tasks["child"].task.status, Status::Idle);
+        assert!(st.tasks["child"].deliverable.is_empty());
+        assert_eq!(st.tasks["grandchild"].task.status, Status::Interrupted);
+    }
+
     #[tokio::test]
     async fn timeout_is_resumable_and_does_not_restart_old_queues() {
         let f = fixture_with(&[json!({"id":"child", "parent":"task:test"})]);

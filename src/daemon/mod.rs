@@ -2155,7 +2155,11 @@ impl Daemon {
             let Some(entry) = st.tasks.get_mut(id) else {
                 return Ok(n);
             };
-            if entry.task.status == Status::Cancelled {
+            // A resumed task can still show its previous status until begin_execution.
+            let active = matches!(entry.task.status, Status::Queued | Status::Running)
+                || !entry.pending.is_empty()
+                || (entry.actor.is_some() && !entry.releasing);
+            if entry.task.status == Status::Cancelled || (interrupted && !active) {
                 return Ok(n);
             }
             let mut task = entry.task.clone();
