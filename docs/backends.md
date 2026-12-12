@@ -139,6 +139,8 @@ Codex 的 `userMessage` 可能在轮末落盘，后续模型响应才构成输�
 
 Codex 与内置子 agent 共用一条 app-server 连接。Axiopera 按新建或续接时取得的线程 ID 确认任务的发言、模型、用量、输入消费和轮次结束。子线程的工作计入进度，工具和改动文件仍记在任务下。文件审批按线程 ID 和条目 ID 查找改动，审批的答复和撤回按连接上的请求 ID 匹配。
 
+Codex 任务的根线程成功完成一轮时，若首条未读正是本轮结果，Axiopera 随即尝试标为已读。宿主仍按原流程收取结果。适配器启用 `experimentalApi`，用 `thread/readState/changed` 通知中的版本号调用 `thread/readState/update`。未收到通知时跳过，版本冲突时不重试。
+
 `get_settings` 是 Claude 未写入文档的控制请求，回复含全部生效设置，适配器只取模型和推理强度，协议跟踪中略去这条回复；不支持时只靠 `system/init` 得到模型。`model_fallback` 只从二进制中确认，尚未实测触发。`get_settings` 和 Grok 的 `model_changed` 给出完整设置，其中没有推理强度表示该模型不使用强度，记录随之清空。
 
 Codex 请求了强度时，每轮 `turn/start` 都带上它，记录取请求值；否则取线程回复的值，回复为空时 Codex 采用目录中该模型的 `defaultReasoningEffort`，适配器从 `model/list` 取同一个值。`model/rerouted` 只说明当轮被改用的模型，后续请求仍用线程模型，因此每轮 `turn/started` 时恢复记录。

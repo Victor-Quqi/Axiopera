@@ -16,6 +16,7 @@ use crate::{identity, paths};
 #[derive(Default)]
 struct State {
     root_thread: Option<String>,
+    read_state: Value,
     turn: Option<String>,
     /// Turns already completed, so a late `turn/start` reply cannot resurrect one.
     done: HashSet<String>,
@@ -54,7 +55,10 @@ impl Codex {
 
         rpc.call(
             "initialize",
-            json!({"clientInfo": {"name": "axiopera", "version": env!("CARGO_PKG_VERSION")}}),
+            json!({
+                "clientInfo": {"name": "axiopera", "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"experimentalApi": true},
+            }),
         )
         .await?;
         rpc.notify("initialized", json!({})).await?;
@@ -246,6 +250,13 @@ async fn pump(
     while let Some(msg) = incoming.recv().await {
         match msg {
             Incoming::Notification { method, params } => {
+                if method == "turn/completed" {
+                    let update = state.lock().unwrap().read_receipt(&params);
+                    if let Some(update) = update {
+                        // TurnEnded can close stdin. Send first, without waiting or retrying conflicts.
+                        let _ = rpc.request("thread/readState/update", update).await;
+                    }
+                }
                 on_notification(&method, &params, &state, &events)
             }
             Incoming::Request { id, method, params } => {
@@ -344,6 +355,7 @@ fn on_notification(method: &str, p: &Value, state: &Mutex<State>, events: &Event
         }
     }
     match method {
+        "thread/readState/changed" if root => s.read_state = p["readState"].clone(),
         "turn/started" if root => {
             super::report_model(events, s.model.as_deref());
             if let Some(id) = p["turn"]["id"].as_str() {
@@ -500,6 +512,28 @@ fn patch_key(p: &Value, item_id: &Value) -> Option<(String, String)> {
 }
 
 impl State {
+    fn read_receipt(&mut self, completed: &Value) -> Option<Value> {
+        let thread = self.root_thread.as_deref()?;
+        if completed["threadId"] != thread {
+            return None;
+        }
+        // Marking the thread read would also clear older results or a manual unread mark.
+        let state = self.read_state.take();
+        let unread = &state["firstUnread"];
+        let turn = &completed["turn"];
+        if turn["status"] != "completed"
+            || unread["type"] != "turn"
+            || unread["turnId"] != turn["id"].as_str()?
+        {
+            return None;
+        }
+        Some(json!({
+            "threadId": thread,
+            "expectedRevision": state["revision"].as_str()?,
+            "operation": {"type": "read"},
+        }))
+    }
+
     fn file_changes(&self, request: &Value) -> &[Value] {
         patch_key(request, &request["itemId"])
             .and_then(|key| self.patches.get(&key))
@@ -606,6 +640,54 @@ mod tests {
             root_thread: Some("root".into()),
             ..State::default()
         })
+    }
+
+    #[test]
+    fn only_the_successful_root_turn_can_acknowledge_its_own_unread_result() {
+        let state = root_state();
+        let (events, _rx) = Events::channel();
+        let changed = |thread, unread: Value| {
+            on_notification(
+                "thread/readState/changed",
+                &json!({"threadId": thread, "readState": {"revision": "r1", "firstUnread": unread}}),
+                &state,
+                &events,
+            );
+        };
+        let receipt = |thread, status| {
+            state
+                .lock()
+                .unwrap()
+                .read_receipt(&json!({"threadId": thread, "turn": {"id": "t1", "status": status}}))
+        };
+        let current = json!({"type": "turn", "turnId": "t1"});
+        // Older servers send no read-state notifications.
+        assert_eq!(receipt("root", "completed"), None);
+        changed("child", current.clone());
+        assert_eq!(receipt("root", "completed"), None);
+        for status in ["failed", "interrupted"] {
+            changed("root", current.clone());
+            assert_eq!(receipt("root", status), None);
+        }
+        for unread in [
+            Value::Null,
+            json!({"type": "threadStart"}),
+            json!({"type": "turn", "turnId": "earlier"}),
+        ] {
+            changed("root", current.clone());
+            changed("root", unread);
+            assert_eq!(receipt("root", "completed"), None);
+        }
+        changed("root", current);
+        changed("child", Value::Null);
+        assert_eq!(receipt("child", "completed"), None);
+        assert_eq!(
+            receipt("root", "completed"),
+            Some(
+                json!({"threadId": "root", "expectedRevision": "r1", "operation": {"type": "read"}})
+            )
+        );
+        assert_eq!(receipt("root", "completed"), None);
     }
 
     fn recorded(state: &Mutex<State>, events: &Events, text: &str) {
