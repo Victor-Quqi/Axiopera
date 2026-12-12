@@ -30,6 +30,8 @@ Download and extract your platform's archive from [Releases](https://github.com/
 
 You can also install it with `cargo install axiopera --locked`.
 
+Later, run `axiopera update` to move to the latest release. [Updating](docs/usage.md#更新)
+
 **2. Install the skill (recommended)**
 
 ```sh

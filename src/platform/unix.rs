@@ -107,6 +107,54 @@ pub fn ancestor_names() -> Vec<String> {
     names
 }
 
+/// PIDs of other processes that run `exe`, including a file since replaced at that path.
+#[cfg(target_os = "linux")]
+pub fn instances(exe: &Path) -> Vec<u32> {
+    let mut replaced = exe.as_os_str().to_owned();
+    replaced.push(" (deleted)");
+    let own = std::process::id();
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter(|&pid: &u32| pid != own)
+        .filter(|pid| {
+            std::fs::read_link(format!("/proc/{pid}/exe"))
+                .is_ok_and(|path| path == exe || path.as_os_str() == replaced)
+        })
+        .collect()
+}
+
+/// PIDs of other processes that run `exe`.
+#[cfg(target_os = "macos")]
+pub fn instances(exe: &Path) -> Vec<u32> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut pids = vec![0 as libc::pid_t; 8192];
+    let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(count.max(0) as usize);
+    let own = std::process::id() as libc::pid_t;
+    pids.into_iter()
+        .filter(|&pid| pid > 0 && pid != own)
+        .filter(|&pid| {
+            let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+            let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+            len > 0 && Path::new(std::ffi::OsStr::from_bytes(&buf[..len as usize])) == exe
+        })
+        .map(|pid| pid as u32)
+        .collect()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn instances(_: &Path) -> Vec<u32> {
+    Vec::new()
+}
+
+pub fn alive(pid: u32) -> bool {
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
 pub struct Listener(UnixListener);
 
 impl Listener {

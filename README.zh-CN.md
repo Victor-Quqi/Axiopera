@@ -30,6 +30,8 @@ Axiopera 支持 Claude Code、CodeBuddy CLI、Codex、Grok Build、Antigravity C
 
 也可以运行 `cargo install axiopera --locked` 安装。
 
+之后运行 `axiopera update` 即可更新到最新版。[更新说明](docs/usage.md#更新)
+
 **2. 安装 Skill（推荐）**
 
 ```sh

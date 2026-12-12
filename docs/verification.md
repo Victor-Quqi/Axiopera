@@ -79,6 +79,7 @@ Windows 上，Pi full 和 OpenCode read/full 使用 `gpt-6.1-terra` 验证文件
 | [宿主通知](backends.md#宿主通知)：Grok monitor 在工具调用之后和空闲时送达 `watch` 的输出，以及它的速率和行长限制；monitor 启动的命令没有 `GROK_SESSION_ID` | `grok_monitor.py`。会话变量依据 monitor 与终端子进程的环境差异；送达实测使用了服从调用间指令的提示；字节数与速率上限依据源码。[Grok monitor rate_limiter.rs](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-tools/src/implementations/grok_build/monitor/rate_limiter.rs)、[event.rs](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-tools/src/implementations/grok_build/monitor/event.rs) |
 | [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)：skill 的读取位置 | Grok 在隔离的主目录中用 `grok inspect` 实测；文档 [Claude skills](https://code.claude.com/docs/en/skills)；源码 [Codex host_roots.rs](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/skills/src/host_roots.rs) |
 | [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)：Codex 插件的安装、卸载和卸载后的残留，包括 hook 的信任记录和内容基线 | 手动实验：在临时 `CODEX_HOME` 中和桌面端分别安装、信任和卸载，再运行 `axiopera plugin cleanup`；源码 Codex 0.164.0 [plugin_trust.rs](https://github.com/openai/codex/blob/6aaac694803004a63c6f393d153c96d22521a6b9/codex-rs/hooks/src/engine/plugin_trust.rs#L51-L117) |
+| [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)：Codex 插件的更新 | 手动实验：Codex CLI 0.177.3，临时 `CODEX_HOME` 中 marketplace 所跟的分支从 v0.5.5 移到 v0.5.6 后运行 `codex plugin marketplace upgrade axiopera`，marketplace 快照和已安装插件的缓存都变为 0.5.6 |
 | [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)：卸载不结束已打开会话中的 hook 进程 | 手动实验：桌面端 |
 | [宿主通知](backends.md#宿主通知)：VS Code 的 hook 支持与插件加载 | 维护者确认 [openai/codex#17930](https://github.com/openai/codex/issues/17930)；Codex 0.164.0 [插件加载](https://github.com/openai/codex/blob/6aaac694803004a63c6f393d153c96d22521a6b9/codex-rs/core-plugins/src/manager.rs#L698-L702)、[hook 加载](https://github.com/openai/codex/blob/6aaac694803004a63c6f393d153c96d22521a6b9/codex-rs/core-plugins/src/manager.rs#L1004-L1023) |
 | [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)：TUI 启动时的 hook 确认，以及需要重新信任的条件 | 源码 Codex 0.163.0 [startup_hooks_review.rs](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/tui/src/startup_hooks_review.rs)、[discovery.rs](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/hooks/src/engine/discovery.rs#L666)；0.164.0 [plugin_trust.rs](https://github.com/openai/codex/blob/6aaac694803004a63c6f393d153c96d22521a6b9/codex-rs/hooks/src/engine/plugin_trust.rs)、[plugin_fingerprint.rs](https://github.com/openai/codex/blob/6aaac694803004a63c6f393d153c96d22521a6b9/codex-rs/hooks/src/engine/plugin_fingerprint.rs) |
@@ -203,6 +204,22 @@ WSL2 Ubuntu 上将项目默认值改成 `beta/low`，再重启 daemon 续接原�
 Windows 终端实测覆盖 40、80 和 150 列。150 列显示完整模型和强度。40 列仍完整显示 `approval` 和返回键，长中文任务名也给状态留出空间。OpenCode 的读写行显示目标文件，shell 行显示实际命令。批准和拒绝写入两次实测中，审批前都能看见目标路径。[OpenCode 工具事件](https://github.com/anomalyco/opencode/blob/c0ad18b402eb2827fc1ee71c171b1177b3fc02d1/packages/schema/src/session-event.ts#L458-L496)
 
 OpenCode 后台 shell 和 Pi 的 `@tintinweb/pi-subagents` 0.26.2 均在首轮结束后显示 `running` 和后台工作提示，子任务完成后进入第二轮，最终显示 `idle` 和两轮结果。
+
+## update
+
+`python spikes/update.py` 在临时目录中更新一份 Axiopera：另一个进程运行旧文件时从文件替换，任务运行中拒绝替换，替换时停止空闲 daemon，以及新 daemon 启动后清理旧文件。`--axiopera` 传入版本号低于最新 Release 的构建时，再从 Release 更新。探针用 rustc 编译一个不应答的替身 agent。
+
+Windows 11 和 WSL2 Ubuntu 24.04 上，版本号改为 0.5.4 的构建更新后与 Release 0.5.6 的可执行文件逐字节一致。Ubuntu 上经符号链接调用时，被替换的是链接指向的文件。macOS 未做端到端验证，替换与进程列举由单元测试 `a_running_executable_is_replaced` 覆盖，随 CI 在三个系统上运行。
+
+| 结论 | 依据 |
+|---|---|
+| 运行中的可执行文件只能改名替换 | Windows 11 上覆盖和删除分别返回错误 32 和 5，改名成功，进程退出后旧文件可删。Ubuntu 24.04 上覆盖返回 `ETXTBSY`，改名覆盖后旧进程继续运行。 |
+| 列举运行旧文件的进程 | Windows 11 上 `QueryFullProcessImageNameW` 对运行已改名文件的进程返回改名后的路径，ToolHelp 快照仍给出启动时的文件名。Ubuntu 24.04 上 `/proc/<pid>/exe` 对已被替换的文件带 ` (deleted)` 后缀。 |
+| 使用 System32 的 `curl` 和 `tar` | Windows 11 自带 curl 8.21.0 和 bsdtar 3.8.9，在含中文和空格的路径下完成下载和 zip 解压。Git for Windows 的 GNU tar 报 zip 不是 tar 归档。 |
+| 读取跳转而不调用 API | 未登录请求 GitHub API 的响应头为 `X-RateLimit-Limit: 60`。`releases/latest` 返回 302，`Location` 指向带 tag 的发布页。curl 带 `-L` 时 `redirect_url` 为空，`url_effective` 是该发布页。 |
+| 用 `daemon/lock` 确认没有 daemon | Windows 11 上用反斜杠写法的数据目录启动 daemon，再用正斜杠写法运行 `update --from`：两种写法对应不同的管道名，命令连不上 daemon，5 秒后因取不到锁而拒绝，可执行文件未变。 |
+| Windows 系统代理 | [curl 手册](https://curl.se/docs/manpage.html)只从 `--proxy`、环境变量和配置文件取代理。Windows 11 上开启系统代理且未设置代理环境变量时，curl 的详细输出显示查询 `releases/latest` 和下载压缩包都经系统设置中的代理服务器建立 CONNECT 隧道，版本号改为 0.5.4 的构建更新后与 Release 0.5.6 的可执行文件逐字节一致。 |
+| 不内置 TLS | Windows x64 发布构建为 4.77 MB，reqwest 启用 `rustls-tls` 后为 6.02 MB，启用 `native-tls` 后为 4.88 MB。`native-tls` 在 Linux 上依赖 OpenSSL。 |
 
 ## 探针
 

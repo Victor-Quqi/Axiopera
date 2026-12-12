@@ -478,6 +478,32 @@ fn replies(buf: &[u8]) -> String {
 }
 
 #[tokio::test]
+async fn ping_counts_running_tasks() {
+    let f = fixture();
+    f.d.lock().running = 2;
+    let mut buf = Vec::new();
+    f.d.dispatch(
+        Envelope {
+            protocol: ipc::PROTOCOL,
+            version: env!("CARGO_PKG_VERSION").into(),
+            caller: "codex:host".into(),
+            cwd: f.home.clone(),
+            env: None,
+            request: Request::Ping,
+        },
+        &mut Out::new(&mut buf),
+    )
+    .await
+    .unwrap();
+    let line = buf.split(|b| *b == b'\n').next().unwrap();
+    let Reply::Out { data, .. } = serde_json::from_slice(line).unwrap() else {
+        panic!("ping was not answered");
+    };
+    // `update` leaves the executable alone while this is above zero.
+    assert_eq!(data["running"], 2);
+}
+
+#[tokio::test]
 async fn native_child_inboxes_are_separate_and_the_task_session_keeps_its_identity() {
     for (agent, host) in [
         (Agent::Claude, "claude"),

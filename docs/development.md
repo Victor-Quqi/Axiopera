@@ -12,6 +12,7 @@
 | `src/mcp.rs`、`src/mcp/search.rs` | 子 agent 通信、read 档工作区列表与搜索、Codex 插件 hook |
 | `src/plugin.rs` | Codex 插件卸载后的清理 |
 | `src/skill.rs` | 内置 skill 的安装 |
+| `src/update.rs` | 从 Release 或本地文件替换可执行文件 |
 | `plugins/axiopera/`、`.agents/plugins/` | skill、Codex 插件和 marketplace |
 | `plugins/pi/`、`package.json` | Pi TUI 通知扩展与 Pi 包入口 |
 | `src/platform/` | 进程树、IPC 和 sandbox 检测 |

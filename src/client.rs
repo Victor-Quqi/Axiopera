@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::ipc::{self, Envelope, ErrorCode, Reply, Request};
 use crate::{identity, platform};
 
-const SANDBOX_HINT: &str =
+pub const SANDBOX_HINT: &str =
     "re-run this command with escalated permissions outside the agent sandbox";
 
 pub struct Client {
@@ -70,11 +70,33 @@ impl Client {
         caller: String,
         launch: bool,
         request: Request,
-        mut sink: impl FnMut(Line),
+        sink: impl FnMut(Line),
     ) -> Result<i32> {
+        let code = self.send(caller, launch, request, sink).await?;
+        Ok(code.unwrap_or(ipc::exit::OK))
+    }
+
+    /// Ask a daemon that is already running; None when none answers.
+    pub async fn request_running(
+        &self,
+        caller: String,
+        request: Request,
+        sink: impl FnMut(Line),
+    ) -> Result<Option<i32>> {
+        self.send(caller, false, request, sink).await
+    }
+
+    /// Returns the exit code, or None when there is no daemon and none was to be launched.
+    async fn send(
+        &self,
+        caller: String,
+        launch: bool,
+        request: Request,
+        mut sink: impl FnMut(Line),
+    ) -> Result<Option<i32>> {
         if !request.allowed_in_sandbox() && platform::self_sandboxed() {
             sink(Line::Error(SANDBOX_HINT.into()));
-            return Ok(ipc::exit::ERROR);
+            return Ok(Some(ipc::exit::ERROR));
         }
         let env = request.needs_env().then(|| std::env::vars().collect());
         let sub_agent = identity::task_of(&caller).is_some();
@@ -90,10 +112,10 @@ impl Client {
         for _ in 0..3 {
             let stream = self.connect(launch).await?;
             let Some(stream) = stream else {
-                return Ok(ipc::exit::OK);
+                return Ok(None);
             };
             match self.exchange(stream, &envelope, &mut sink).await? {
-                Some(code) => return Ok(code),
+                Some(code) => return Ok(Some(code)),
                 None => tokio::time::sleep(Duration::from_millis(500)).await,
             }
         }
@@ -158,8 +180,9 @@ pub fn detect_caller() -> String {
     identity::detect(|k| std::env::var(k).ok(), platform::ancestor_names)
 }
 
-/// Start the daemon unless another caller is already doing it, then wait for its endpoint.
-async fn launch(home: &Path) -> Result<platform::ClientStream> {
+/// The lock a command holds while it starts the daemon. Whoever holds it keeps every other
+/// command from starting one.
+pub fn launch_lock(home: &Path) -> Result<File> {
     let dir = home.join("daemon");
     // A sandbox that lets the missing socket through as "not found" shows here instead.
     let unwritable = |e: std::io::Error| match e.kind() {
@@ -174,6 +197,13 @@ async fn launch(home: &Path) -> Result<platform::ClientStream> {
     std::fs::create_dir_all(&dir).map_err(unwritable)?;
     let lock = File::create(dir.join("launch.lock")).map_err(unwritable)?;
     tokio::task::block_in_place(|| lock.lock()).context("locking launch.lock")?;
+    Ok(lock)
+}
+
+/// Start the daemon unless another caller is already doing it, then wait for its endpoint.
+async fn launch(home: &Path) -> Result<platform::ClientStream> {
+    let dir = home.join("daemon");
+    let _lock = launch_lock(home)?;
     if let Ok(s) = platform::connect(home).await {
         return Ok(s);
     }

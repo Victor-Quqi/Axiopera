@@ -125,6 +125,7 @@ skill 让 agent 在会话中首次使用 Axiopera 时运行 `axiopera guide --ho
 Codex 插件包含同一个 skill，另带 hook，让宿主在一轮进行中也能得知子任务的消息。装了插件就不必再复制 skill。插件不包含 `axiopera` 程序。
 
 - 安装：`codex plugin marketplace add Victor-Quqi/Axiopera`，再 `codex plugin add axiopera@axiopera`。
+- 更新：`codex plugin marketplace upgrade axiopera`，已安装的插件随之更新。
 - 卸载：`codex plugin remove axiopera@axiopera`，再 `codex plugin marketplace remove axiopera`。
 
 hook 信任后才运行。桌面端在插件页信任；TUI 启动时发现新的或改动过的 hook 会弹出确认，也可以在 `/hooks` 中信任。hook 定义改动后需重新信任；Codex 0.164 起，插件中任何文件改动都需重新信任，包括升级插件。工具调用之后，如果有新的结果、提问或审批请求，hook 列出每条的一行摘要，提醒宿主运行 `inbox`；一轮结束时仍未取走的，由门铃在本轮结束后提醒。
@@ -153,11 +154,25 @@ Pi TUI 可安装扩展，在当前会话收到 Axiopera 子任务的提醒。安
 
 从源码使用 Pi 集成时，在仓库根目录运行 `cargo install --path . --locked` 安装同一版本的 Axiopera，再用 `pi install /path/to/Axiopera` 加载该仓库里的扩展。扩展源码修改后，在 Pi 中输入 `/reload` 即可生效。
 
+## 更新
+
+`axiopera update` 把当前可执行文件换成最新 Release 的预编译版本，`--check` 只报告已安装版本和最新版本。Cargo 安装的可执行文件同样被替换，Cargo 记录的版本不变。Release 没有当前平台的预编译包时，改用 `cargo install axiopera --locked`。
+
+有任务在运行时命令拒绝更新。等任务结束，或用 `axiopera daemon stop --force` 中断所有会话的任务，更新后用 `send` 续接。子 agent 不能运行 `update`。
+
+命令使用系统的 `curl` 和 `tar`。`curl` 按 `HTTPS_PROXY` 或 `ALL_PROXY` 使用代理；Windows 上两者都未设置时，使用系统设置中已启用的代理服务器。连不上 GitHub 时，从 [Releases](https://github.com/Victor-Quqi/Axiopera/releases) 下载当前平台的压缩包，运行 `axiopera update --from <文件>`。`--from` 也接受 axiopera 可执行文件，例如本地构建。
+
+更新前启动的 axiopera 进程继续运行旧文件，例如 Codex 插件的 hook 进程和 `axiopera top`，命令结束时报告仍在运行的数量。旧 hook 进程与新 daemon 版本不同，对应的 Codex 会话收不到工具调用后的提醒，重启会话后恢复。Windows 上旧文件以 `axiopera.exe.old-<版本>` 留在原目录，无人运行后自动删除。[替换过程](design.md#更新)
+
+`update` 只替换可执行文件。Skill 用 `axiopera skill install <宿主> --force` 更新，Codex 插件的更新见 [Skill 与 Codex 插件](#skill-与-codex-插件)，Pi 扩展的更新见 [Pi 扩展](#pi-扩展)。
+
+`--json` 的 `data` 含 `installed`、`latest` 和 `updated`，替换后另有 `previous`、`path` 和 `still_running`。
+
 ## daemon 与清理
 
 CLI 按需启动 daemon。没有运行中的 agent 和活跃客户端时，daemon 空闲 10 分钟后退出。Pi 扩展的被动监听允许 daemon 空闲退出，下次启动时自动重连。主会话退出不会取消已派发的任务。
 
-`axiopera daemon status` 查看 daemon，`daemon stop` 在没有运行任务时停止它。`daemon stop --force` 会中断正在运行的任务，之后可用 `send` 续接。升级二进制前先停止 daemon。
+`axiopera daemon status` 查看 daemon，`daemon stop` 在没有运行任务时停止它。`daemon stop --force` 会中断正在运行的任务，之后可用 `send` 续接。手动替换可执行文件前先停止 daemon。
 
 Axiopera 自动删除 30 天未活动且已停止的任务，以及请求日志 `daemon/requests.jsonl` 和 daemon 日志 `daemon/daemon.log` 中 30 天前的行。`axiopera gc` 立即删除所有已停止的任务和请求日志，`--days N` 保留最近 N 天有活动的。运行中或即将开始运行的任务，以及仍有子任务的父任务，都不会被删除；收到兄弟任务的留言也算一次活动。任务删除后不能再对它 `send`、`result` 或 `log`。
 

@@ -87,6 +87,16 @@ Windows 上，不在 Job 中就直接分离启动；在 Job 中先尝试 `CREATE
 
 Windows 为每个 agent 建立 `KILL_ON_JOB_CLOSE` Job，禁止 breakaway。先挂起创建进程，加入 Job 后恢复线程。Unix 为每个 agent 创建进程组，停止时向整组发送 SIGKILL。
 
+## 更新
+
+`update` 从 `releases/latest` 的跳转地址读取最新版本号，再按 `scripts/release.py` 的命名拼出当前平台的压缩包地址。未登录的 GitHub API 按来源地址限流，这里不使用。下载和解压交给系统的 `curl` 与 `tar`：程序内的 HTTP 客户端没有启用 TLS，启用 rustls 会让 Windows 发布构建增大约 1.26 MB。Windows 按绝对路径调用 System32 中的两个程序，PATH 上的 `tar` 可能是不能读 zip 的 GNU tar。两个程序都在临时目录中运行，只接收相对文件名。
+
+替换前依次确认：daemon 没有运行中的任务，新文件能在本机运行并报告预期版本，空闲 daemon 接受 `stop`，并且 `update` 取得了 daemon 存活期间一直持有的 `daemon/lock`。取得该锁说明这个数据目录下没有 daemon，包括连不上的；5 秒内取不到就不替换。任何一步失败都不改动原文件。daemon 带着运行中的任务时会拒绝版本不同的 CLI，所以不在此时替换。从停止 daemon 到新文件就位，`update` 同时持有 `daemon/launch.lock`，其他命令等替换完成后才启动 daemon。
+
+新文件先复制到原文件旁边，再改名到位。Unix 直接覆盖原路径，运行旧文件的进程不受影响。Windows 不能覆盖或删除运行中的可执行文件，先把原文件改名为 `<名称>.old-<版本>`，同名文件仍被占用时加序号。`update` 结束时和 daemon 启动时删除该目录下无人运行的这类文件，只认 `<名称>.old-<版本>` 和带序号的形式，其他相近名称的文件不动。
+
+新文件改名到位前列出运行同一可执行文件的其他进程，结束时仍存活的计入 `still_running`。Windows 和 Linux 的列举包括仍在运行更早被替换文件的进程。
+
 ## 身份与 IPC
 
 CodeBuddy 的 `CODEBUDDY_SESSION_ID` 区分主会话和原生子会话。派生后端进程时清理继承的会话、消息和工具上下文，保留配置目录及模型配置。CodeBuddy 初始化响应含账户令牌，协议日志略去控制响应。

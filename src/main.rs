@@ -12,6 +12,7 @@ mod plugin;
 mod skill;
 mod store;
 mod top;
+mod update;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -223,6 +224,16 @@ enum Command {
         #[command(subcommand)]
         command: SkillCommand,
     },
+    /// Replace this axiopera with the latest release. Refused while tasks are running.
+    #[command(alias = "upgrade")]
+    Update {
+        /// Only report the installed version and the latest release.
+        #[arg(long, conflicts_with = "from")]
+        check: bool,
+        /// Install a downloaded release archive or an axiopera executable, without the network.
+        #[arg(long, value_name = "FILE")]
+        from: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -262,10 +273,12 @@ enum DaemonCommand {
     },
 }
 
-/// These commands change the user's agent configuration, which only the user asks for.
-fn not_in_task(command: &str) -> Result<()> {
+/// These commands change the user's agent configuration or this installation, which only the
+/// user asks for.
+fn not_in_task(command: &str, caller: Option<&str>) -> Result<()> {
     // Empty counts as unset, as in identity::detect.
-    if std::env::var_os(identity::TASK_VAR).is_some_and(|v| !v.is_empty()) {
+    let inside = std::env::var_os(identity::TASK_VAR).is_some_and(|v| !v.is_empty());
+    if inside || caller.is_some_and(|c| identity::task_of(c).is_some()) {
         bail!("{command} is for the main session or the user, not sub-agents");
     }
     Ok(())
@@ -362,14 +375,23 @@ async fn run(cli: Cli) -> Result<i32> {
         Command::Plugin {
             command: PluginCommand::Cleanup,
         } => {
-            not_in_task("plugin cleanup")?;
+            not_in_task("plugin cleanup", caller.as_deref())?;
             return plugin::cleanup(&home).await;
         }
         Command::Skill {
             command: SkillCommand::Install { host, force },
         } => {
-            not_in_task("skill install")?;
+            not_in_task("skill install", caller.as_deref())?;
             return Ok(skill::install(host, force, cli.json));
+        }
+        Command::Update { check, from } => {
+            not_in_task("update", caller.as_deref())?;
+            let client = client::Client {
+                home,
+                json: cli.json,
+            };
+            let caller = caller.unwrap_or_else(client::detect_caller);
+            return update::run(&client, caller, update::Options { check, from }).await;
         }
         Command::Top { task, all } => {
             if cli.json {

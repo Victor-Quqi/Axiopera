@@ -35,6 +35,7 @@ def package(target, binary, output):
     if actual != expected:
         raise SystemExit(f"Binary reports {actual!r}; expected {expected!r}")
 
+    # `axiopera update` downloads by these names; keep src/update.rs in step.
     stem = f"axiopera-v{version()}-{target}"
     members = [(binary, name), (ROOT / "LICENSE", "LICENSE")]
     output.mkdir(parents=True, exist_ok=True)

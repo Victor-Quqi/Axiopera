@@ -23,6 +23,7 @@ use windows_sys::Win32::System::Console::*;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Pipes::*;
+use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::*;
 
 pub type Stream = NamedPipeServer;
@@ -103,13 +104,13 @@ pub fn self_sandboxed() -> bool {
     Token::process().map(|t| t.restricted()).unwrap_or(false)
 }
 
-/// Executable names of our ancestor processes, nearest first.
-pub fn ancestor_names() -> Vec<String> {
+/// PID, parent PID and executable name of every process.
+fn processes() -> Vec<(u32, u32, String)> {
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE {
         return Vec::new();
     }
-    let mut procs = std::collections::HashMap::new();
+    let mut procs = Vec::new();
     let mut entry: PROCESSENTRY32W = unsafe { mem::zeroed() };
     entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
     let mut more = unsafe { Process32FirstW(snap, &mut entry) } != 0;
@@ -120,10 +121,19 @@ pub fn ancestor_names() -> Vec<String> {
             .position(|&c| c == 0)
             .unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-        procs.insert(entry.th32ProcessID, (entry.th32ParentProcessID, name));
+        procs.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
         more = unsafe { Process32NextW(snap, &mut entry) } != 0;
     }
     unsafe { CloseHandle(snap) };
+    procs
+}
+
+/// Executable names of our ancestor processes, nearest first.
+pub fn ancestor_names() -> Vec<String> {
+    let procs: std::collections::HashMap<u32, (u32, String)> = processes()
+        .into_iter()
+        .map(|(pid, parent, name)| (pid, (parent, name)))
+        .collect();
     let mut names = Vec::new();
     let mut pid = std::process::id();
     // Bounded: parent IDs can be stale and point at an unrelated, reused PID.
@@ -138,6 +148,89 @@ pub fn ancestor_names() -> Vec<String> {
         pid = *parent;
     }
     names
+}
+
+// ---- other instances ----
+
+fn image_path(pid: u32) -> Option<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) };
+    unsafe { CloseHandle(process) };
+    (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+/// PIDs of other processes that run `exe`, or a file that an update set aside from it.
+pub fn instances(exe: &Path) -> Vec<u32> {
+    let target = exe.to_string_lossy().to_lowercase();
+    let aside = format!("{target}.old-");
+    let own = std::process::id();
+    processes()
+        .into_iter()
+        .map(|(pid, ..)| pid)
+        .filter(|&pid| pid != own)
+        .filter(|&pid| {
+            image_path(pid)
+                .map(|path| path.to_lowercase())
+                .is_some_and(|path| path == target || path.starts_with(&aside))
+        })
+        .collect()
+}
+
+pub fn alive(pid: u32) -> bool {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return false;
+    }
+    let mut code = 0;
+    let ok = unsafe { GetExitCodeProcess(process, &mut code) };
+    unsafe { CloseHandle(process) };
+    ok != 0 && code == STILL_ACTIVE as u32
+}
+
+// ---- system proxy ----
+
+/// The proxy server set for the user in the system settings, while it is switched on.
+pub fn system_proxy() -> Option<String> {
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let mut enabled = 0u32;
+    let mut size = mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            wide("ProxyEnable").as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&mut enabled as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS || enabled == 0 {
+        return None;
+    }
+    let mut buf = [0u16; 1024];
+    let mut size = mem::size_of_val(&buf) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            wide("ProxyServer").as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len])).filter(|server| !server.is_empty())
 }
 
 // ---- endpoint ----

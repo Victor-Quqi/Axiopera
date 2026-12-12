@@ -314,6 +314,9 @@ pub async fn run(opts: Options) -> Result<()> {
 
     let d = Arc::new(Daemon::load(opts, log)?);
     d.log(&format!("started, pid {}", std::process::id()));
+    if let Ok(exe) = std::env::current_exe() {
+        crate::update::sweep(&exe);
+    }
     if let Err(e) = trimmed {
         d.log(&format!("trimming daemon.log: {e:#}"));
     }
@@ -915,11 +918,12 @@ impl Daemon {
                     env!("CARGO_PKG_VERSION"),
                     std::process::id()
                 );
-                out.text(
-                    text,
-                    json!({"pid": std::process::id(), "version": env!("CARGO_PKG_VERSION")}),
-                )
-                .await?;
+                let data = json!({
+                    "pid": std::process::id(),
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "running": running,
+                });
+                out.text(text, data).await?;
                 Ok(ipc::exit::OK)
             }
             Request::Stop { force } => {
