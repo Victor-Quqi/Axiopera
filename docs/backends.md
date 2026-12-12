@@ -141,6 +141,10 @@ Codex 与内置子 agent 共用一条 app-server 连接。Axiopera 按新建或�
 
 Codex 任务的根线程成功完成一轮时，若首条未读正是本轮结果，Axiopera 随即尝试标为已读。宿主仍按原流程收取结果。适配器启用 `experimentalApi`，用 `thread/readState/changed` 通知中的版本号调用 `thread/readState/update`。未收到通知时跳过，版本冲突时不重试。
 
+OpenCode 会话有 `time.idle`，而 `time.viewed` 缺失或更早时，客户端把它显示为未读。两个时间存在服务端，对所有客户端生效。任务的主会话每次转为空闲，无论本轮成功、失败还是被中断，适配器都在交出轮末结果前读取 `time.idle`，用它调用 `POST /api/session/{id}/view`。请求失败或 5 秒内未完成时不再等待。由此产生的 `session.viewed` 事件不算外部续写。
+
+Claude、Grok、CodeBuddy 和 Pi 的任务会话不产生未读标记：Claude 的 `-p` 会话不进入会话选择器和 agent view，Grok Dashboard 只给 TUI 进程内加载过的会话记未读，CodeBuddy 的未读计数属于 Agent Home 的分身和频道，Pi 没有会话已读状态。AGY 的对话注解含 `last_user_view_time` 和 `marked_as_unread`，ACP 和 CLI 子命令都不提供写入它们的入口，适配器不处理。
+
 `get_settings` 是 Claude 未写入文档的控制请求，回复含全部生效设置，适配器只取模型和推理强度，协议跟踪中略去这条回复；不支持时只靠 `system/init` 得到模型。`model_fallback` 只从二进制中确认，尚未实测触发。`get_settings` 和 Grok 的 `model_changed` 给出完整设置，其中没有推理强度表示该模型不使用强度，记录随之清空。
 
 Codex 请求了强度时，每轮 `turn/start` 都带上它，记录取请求值；否则取线程回复的值，回复为空时 Codex 采用目录中该模型的 `defaultReasoningEffort`，适配器从 `model/list` 取同一个值。`model/rerouted` 只说明当轮被改用的模型，后续请求仍用线程模型，因此每轮 `turn/started` 时恢复记录。

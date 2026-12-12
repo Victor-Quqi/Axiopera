@@ -187,6 +187,22 @@ impl Api {
         Ok(paths::fnv1a(&serde_json::to_vec(&projection)?))
     }
 
+    /// Marks the latest idle transition as viewed; clients show an idle session as unread until then.
+    async fn acknowledge(&self, session: &str) -> Result<()> {
+        let endpoint = format!("/api/session/{session}");
+        // Only the recorded idle time clears the mark, and it can be later than the event's.
+        let idle = self.get(&endpoint).await?["time"]["idle"].clone();
+        if !idle.is_null() {
+            self.request(
+                Method::POST,
+                &format!("{endpoint}/view"),
+                Some(json!({"idle":idle})),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn agent(&self, selected: Option<&str>) -> Result<Value> {
         let agents = self.get("/api/agent").await?;
         agents
@@ -994,6 +1010,9 @@ async fn poll(
                     if ending {
                         let jobs = api.jobs(&session).await?;
                         state.lock().unwrap().jobs = !jobs.is_empty();
+                        // The caller collects this turn through Axiopera. TurnEnded can release the server, so send
+                        // first, without letting a stalled request hold the result back.
+                        let _ = tokio::time::timeout(Duration::from_secs(5), api.acknowledge(&session)).await;
                     }
                     project(&mut state.lock().unwrap(), &events, &update);
                 }
@@ -1223,10 +1242,14 @@ pub(super) async fn query(
 mod tests {
     use super::*;
 
+    /// Serves the replies in order and returns the request bodies. A path without a method expects GET.
     async fn mock_api(
         replies: Vec<(&'static str, u16, Value)>,
-    ) -> (Api, tokio::task::JoinHandle<()>) {
-        use tokio::{io::AsyncWriteExt, net::TcpListener};
+    ) -> (Api, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = Api {
@@ -1236,6 +1259,7 @@ mod tests {
             cwd: ".".into(),
         };
         let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
             for (path, status, body) in replies {
                 let (mut stream, _) =
                     tokio::time::timeout(Duration::from_secs(5), listener.accept())
@@ -1244,13 +1268,23 @@ mod tests {
                         .unwrap();
                 let mut headers = BufReader::new(&mut stream).lines();
                 let request = headers.next_line().await.unwrap().unwrap();
-                assert!(request.starts_with(&format!("GET {path}?")), "{request}");
-                while headers
-                    .next_line()
-                    .await
-                    .unwrap()
-                    .is_some_and(|s| !s.is_empty())
-                {}
+                let expected = if path.contains(' ') {
+                    format!("{path}?")
+                } else {
+                    format!("GET {path}?")
+                };
+                assert!(request.starts_with(&expected), "{request}");
+                let mut length = 0;
+                while let Some(line) = headers.next_line().await.unwrap()
+                    && !line.is_empty()
+                {
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut sent = vec![0; length];
+                headers.get_mut().read_exact(&mut sent).await.unwrap();
+                bodies.push(String::from_utf8(sent).unwrap());
                 let body = body.to_string();
                 let reply = format!(
                     "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
@@ -1258,8 +1292,29 @@ mod tests {
                 );
                 stream.write_all(reply.as_bytes()).await.unwrap();
             }
+            bodies
         });
         (api, server)
+    }
+
+    #[tokio::test]
+    async fn a_session_acknowledges_the_idle_time_the_server_recorded() {
+        let (api, server) = mock_api(vec![
+            (
+                "/api/session/s1",
+                200,
+                json!({"data":{"time":{"idle":7,"viewed":3}}}),
+            ),
+            ("POST /api/session/s1/view", 200, json!({})),
+        ])
+        .await;
+        api.acknowledge("s1").await.unwrap();
+        assert_eq!(server.await.unwrap(), ["", r#"{"idle":7}"#]);
+        // A session that has not been idle yet has nothing to acknowledge.
+        let busy = json!({"data":{"time":{"created":1}}});
+        let (api, server) = mock_api(vec![("/api/session/s1", 200, busy)]).await;
+        api.acknowledge("s1").await.unwrap();
+        server.await.unwrap();
     }
 
     #[tokio::test]

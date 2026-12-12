@@ -4,13 +4,17 @@ python spikes/opencode_managed.py /path/to/opencode [--axiopera /path/to/axioper
 """
 
 import argparse
+import base64
 import json
 import os
+import queue
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -47,6 +51,25 @@ def send_completion(handler, model, delta, finish):
                  "choices": [{"index": 0, "delta": part, "finish_reason": reason}]}
         handler.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
     handler.wfile.write(b"data: [DONE]\n\n")
+
+
+def session_times(opencode, env, cwd, session):
+    """Read a native session's timestamps through a second private server on the same profile."""
+    env = {**env, "OPENCODE_PASSWORD": "probe", "OPENCODE_USERNAME": "opencode"}
+    proc = subprocess.Popen([str(opencode), "serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"], env=env, cwd=cwd,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    try:
+        ready = queue.Queue()
+        threading.Thread(target=lambda: ready.put(proc.stdout.readline()), daemon=True).start()
+        url = json.loads(ready.get(timeout=20))["url"].rstrip("/")
+        query = urllib.parse.urlencode({"location[directory]": str(cwd)})
+        request = urllib.request.Request(f"{url}/api/session/{session}?{query}")
+        request.add_header("Authorization", "Basic " + base64.b64encode(b"opencode:probe").decode())
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=20) as reply:
+            return json.load(reply)["data"]["time"]
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def cleanup_profile(path):
@@ -94,7 +117,10 @@ def run(root, opencode, binary):
                                         "function": {"name": name, "arguments": json.dumps(args)}}]}
             else:
                 delta = {"content": "fixture-finished"}
-            send_completion(self, body["model"], delta, "tool_calls" if tool else "stop")
+            try:
+                send_completion(self, body["model"], delta, "tool_calls" if tool else "stop")
+            except ConnectionError:
+                pass  # A cancelled turn closes its model request.
 
     def cli(*args):
         result = subprocess.run([str(exe), "--json", "--caller", "manual:opencode-probe", *args],
@@ -117,6 +143,10 @@ def run(root, opencode, binary):
     def finished(task, turn=1):
         until(lambda: any(e["kind"] == "turn_ended" and e["turn"] == turn and e["ok"] for e in cli("log", task)))
 
+    def acknowledged(task):
+        times = session_times(opencode, env, cwd, cli("status", task)[0]["session"])
+        assert times.get("idle") is not None and times.get("viewed") == times["idle"], times
+
     def check_tool(task, name, target):
         events = cli("log", task)
         calls = [e["id"] for e in events if e["kind"] == "tool" and e["name"] == name]
@@ -136,6 +166,7 @@ def run(root, opencode, binary):
             assert sampled and all(names == READ for names, _ in sampled)
             assert any("native-read-marker" in body for _, body in sampled)
             check_tool(read, "read", str(cwd / "fixture.txt"))
+            acknowledged(read)
             for command in ("deny", "approve"):
                 sampled.clear()
                 task = spawn("full", "write-request")
@@ -160,7 +191,17 @@ def run(root, opencode, binary):
             assert cli("status", task)[0]["turns"] == 1
             cli("send", task, "resume-marker")
             finished(task, 2)
-            print("OpenCode catalog, read tool restrictions, native file I/O, one-shot approvals, steering and resume passed.")
+            acknowledged(task)
+            entered.clear()
+            release.clear()
+            task = spawn("read", "pause-request")
+            assert entered.wait(30)
+            cli("cancel", task)
+            release.set()
+            until(lambda: cli("status", task)[0]["status"] == "cancelled")
+            acknowledged(task)
+            print("OpenCode catalog, read tool restrictions, native file I/O, one-shot approvals, steering, resume, "
+                  "cancellation and viewed idle transitions passed.")
         finally:
             release.set()
             try:
