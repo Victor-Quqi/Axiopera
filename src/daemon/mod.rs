@@ -292,6 +292,14 @@ pub async fn run(opts: Options) -> Result<()> {
     if lock.try_lock().is_err() {
         return Ok(()); // another daemon owns this home
     }
+    // The daemon starts in the directory of whichever command launched it, and Windows refuses to
+    // delete or rename a directory while it is a process's current one. A relative home resolves
+    // against that directory, so only an absolute home lets the daemon leave it.
+    let left_launch_dir = if opts.home.is_absolute() {
+        std::env::set_current_dir(&daemon_dir)
+    } else {
+        Ok(())
+    };
     let log_path = daemon_dir.join("daemon.log");
     let trimmed = trim_log(
         &log_path,
@@ -319,6 +327,9 @@ pub async fn run(opts: Options) -> Result<()> {
     }
     if let Err(e) = trimmed {
         d.log(&format!("trimming daemon.log: {e:#}"));
+    }
+    if let Err(e) = left_launch_dir {
+        d.log(&format!("leaving the launch directory: {e}"));
     }
     d.auto_gc();
     tokio::spawn(d.clone().watchdog());

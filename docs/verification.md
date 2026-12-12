@@ -89,6 +89,7 @@ Windows 上，Pi full 和 OpenCode read/full 使用 `gpt-6.1-terra` 验证文件
 | [宿主通知](backends.md#宿主通知)：不向 Claude inbox socket 推送 | 手动实验；文档 [Claude 跨会话消息](https://code.claude.com/docs/en/cross-session-messaging) |
 | [宿主通知](backends.md#宿主通知)：Windows 上 Codex 的退出码 | 手动实验；源码 [Codex shell.rs](https://github.com/openai/codex/blob/ce0323f2f2d3b25e82806cd555237da3db4e1897/codex-rs/core/src/shell.rs#L34-L40) |
 | [daemon 生命周期](design.md#daemon-生命周期)：Windows 进程存活、Job 取消和命名管道权限 | `daemon_job.py`、`ipc_sandbox.py`、`winproc/` |
+| [daemon 生命周期](design.md#daemon-生命周期)：daemon 不占用启动它的目录，子进程在 `daemon/` 下运行 | 手动实验，临时 `AXIOPERA_HOME`。Windows：调用方不在 Job 中、在允许 breakaway 的 Job 中、在禁止 breakaway 的 Job 中，daemon 运行期间都能删除启动目录。WSL2 Ubuntu：daemon 的 `/proc/<pid>/cwd` 为 `daemon/`，数据目录为相对路径时仍是启动目录。`codex_doorbell.py`、`codex_host_push.py`，Windows、Codex 0.177.3 |
 | [身份与 IPC](design.md#身份与-ipc)：Codex Windows sandbox 中的进程不能为 daemon 的管道另建实例，抢先创建的管道被客户端拒绝；sandbox 中的新旧客户端仍能连接 | `pipe_squat.py`，Windows、Codex 0.166.0；覆盖服务端进程身份与管道实例权限 |
 | [身份与 IPC](design.md#身份与-ipc)：Linux 客户端在 sandbox 中启动 daemon 的条件 | WSL2。Grok 1.0.52 允许工作区内的 daemon 启动并在宿主退出后继续运行。Codex 0.162.1 的 read-only、workspace 模式均阻止 socket 连接。Claude 2.1.296 默认阻止连接；允许 Unix socket 且数据目录在工作区内时，daemon 跟随 PID 命名空间退出。macOS 的 Claude sandbox 启动行为依据用户反馈 |
 | [指定调用方](usage.md#指定调用方)、跨机器的[宿主通知](backends.md#宿主通知)：会话变量传不过边界时用 `--caller` 分开收件，Claude 的后台 `wait` 和 Grok monitor 照常送达；子 agent 的 `--caller` 离不开所在任务 | Ubuntu 24.04、Axiopera 0.3.2 的 SSH 用户反馈；Windows Claude 2.1.322 和 Grok 1.0.67 经 WSL2 的实测。显式调用方隔离收件，Claude 后台 wait 可唤醒，Grok monitor 在工具调用之间送达；子任务仍受原任务的身份和档位限制 |
