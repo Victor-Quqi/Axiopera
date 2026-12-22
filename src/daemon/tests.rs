@@ -1383,6 +1383,10 @@ async fn pi_notification_receipts_follow_the_live_extension_connection() {
     assert_eq!(tokio::time::Instant::now(), start);
 
     let ordinary = watch(false);
+    #[expect(
+        clippy::async_yields_async,
+        reason = "Keep the handle to abort the first watch after the second connects."
+    )]
     let (ready, first) = tokio::join!(f.d.pi_notifications_ready(caller, &token), async {
         tokio::time::sleep(Duration::from_secs(2)).await;
         watch(true)
