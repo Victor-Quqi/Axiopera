@@ -1271,7 +1271,7 @@ impl Daemon {
         let mut data = json!({"task": id, "agent": s.agent, "tier": s.tier, "notes": notes, "reach": reach, "status": state});
         let next = match reach {
             Reach::Push => {
-                "Results and questions arrive as messages: do not wait or poll; end your turn if nothing else is left.".to_string()
+                "Results and questions arrive automatically. Do not wait or poll. End your turn if nothing else is left.".to_string()
             }
             Reach::Doorbell => {
                 "After your turn ends, a message tells you when results or questions are ready for `axiopera inbox`: do not poll; end your turn if nothing else is left.".to_string()
@@ -2061,10 +2061,7 @@ impl Daemon {
         if render::tokens(text) <= render::WHOLE_TOKENS {
             return Ok(());
         }
-        let file = self.store.text_path(task, kind, name);
-        std::fs::create_dir_all(file.parent().unwrap())?;
-        std::fs::write(&file, text)?;
-        data["file"] = json!(file);
+        data["file"] = json!(self.store.save_text(task, kind, name, text)?);
         Ok(())
     }
 
@@ -2618,7 +2615,20 @@ impl Daemon {
     /// Approval requests among `events` are passed over: while they wait they come from
     /// `approvals`, and once decided there is nothing left to do about them.
     fn batch(&self, approvals: &[Event], events: &[Event]) -> Batch {
-        let mut budget = render::RESPONSE_TOKENS;
+        self.batch_with_budget(
+            approvals,
+            events,
+            render::Budget::Tokens(render::RESPONSE_TOKENS),
+        )
+    }
+
+    fn batch_with_budget(
+        &self,
+        approvals: &[Event],
+        events: &[Event],
+        budget: render::Budget,
+    ) -> Batch {
+        let mut remaining = budget;
         let mut b = Batch {
             items: Vec::new(),
             turns: Vec::new(),
@@ -2629,15 +2639,14 @@ impl Daemon {
         };
         let mut full = false;
         for e in approvals {
-            let Some((text, _)) = self.render_wake(e, None) else {
+            let first = b.items.is_empty();
+            let Some((text, _)) = self.render_wake(e, budget, first) else {
                 continue;
             };
-            let cost = render::tokens(&text);
-            if !b.items.is_empty() && cost > budget {
+            if !remaining.take(&text, first) {
                 full = true;
                 break;
             }
-            budget = budget.saturating_sub(cost);
             b.approvals
                 .extend(e.data.get("id").and_then(Value::as_str).map(str::to_string));
             b.items.push((e.clone(), text));
@@ -2648,15 +2657,13 @@ impl Daemon {
                 continue;
             }
             let first = b.items.is_empty();
-            let Some((text, turn)) = self.render_wake(e, first.then_some(budget)) else {
+            let Some((text, turn)) = self.render_wake(e, budget, first) else {
                 b.seen.push(e.clone());
                 continue;
             };
-            let cost = render::tokens(&text);
-            if !first && cost > budget {
+            if !remaining.take(&text, first) {
                 break;
             }
-            budget = budget.saturating_sub(cost);
             b.turns.extend(turn.map(|t| (e.task.clone(), t)));
             b.seen.push(e.clone());
             b.items.push((e.clone(), text));
@@ -2718,18 +2725,29 @@ impl Daemon {
         Ok(())
     }
 
-    /// Render one event; a turn's result text is included the first time only. With `fit`, the
-    /// result is cut down to that many tokens. Nothing if gc has removed the task.
-    fn render_wake(&self, e: &Event, fit: Option<usize>) -> Option<(String, Option<u32>)> {
+    /// Only the first result can be shortened. Later results that do not fit wait for
+    /// the next batch. Nothing if gc has removed the task.
+    fn render_wake(
+        &self,
+        e: &Event,
+        mut budget: render::Budget,
+        first: bool,
+    ) -> Option<(String, Option<u32>)> {
         let (agent, delivered) = {
             let st = self.lock();
             let t = &st.tasks.get(&e.task)?.task;
             (t.agent, t.delivered)
         };
         if e.kind != "turn_ended" {
-            return Some((render::event_full(e, agent), None));
+            return Some((render::event_full(e, agent, budget), None));
         }
-        let head = render::event_line(e, agent);
+        let mut head = render::event_line(e, agent);
+        if let render::Budget::Bytes(limit) = budget
+            && head.len() > limit / 2
+        {
+            // An upstream failure can put an entire error response in the heading.
+            head = render::fit_bytes(&head, limit / 2);
+        }
         let turn = e.data.get("turn").and_then(Value::as_u64).unwrap_or(0) as u32;
         if turn <= delivered {
             return Some((format!("{head}\n(result already delivered)"), None));
@@ -2740,12 +2758,11 @@ impl Daemon {
             Err(_) if !self.lock().tasks.contains_key(&e.task) => return None,
             Err(_) => String::new(),
         };
-        let body = match fit {
-            Some(budget) => {
-                let frame = render::tokens(&format!("{head}\n{}", render::tagged("result", "")));
-                render::result_body(&body, &path, budget.saturating_sub(frame))
-            }
-            None => body,
+        let body = if first {
+            budget.take(&format!("{head}\n{}", render::tagged("result", "")), true);
+            render::result_body(&body, &path, budget)
+        } else {
+            body
         };
         Some((
             format!("{head}\n{}", render::tagged("result", &body)),
@@ -3004,7 +3021,11 @@ impl Daemon {
         }
         let body = std::fs::read_to_string(&path)?;
         let frame = render::tokens(&render::tagged("result", ""));
-        let body = render::result_body(&body, &path, render::RESPONSE_TOKENS - frame);
+        let body = render::result_body(
+            &body,
+            &path,
+            render::Budget::Tokens(render::RESPONSE_TOKENS - frame),
+        );
         out.text(
             render::tagged("result", &body),
             json!({"task": id, "turn": turn, "path": path}),

@@ -28,6 +28,15 @@ use tokio::time::Instant;
 use crate::ipc::{Agent, Tier};
 use crate::platform;
 
+fn at_least(version: &str, minimum: (u64, u64, u64)) -> bool {
+    let release = version.split('+').next().unwrap_or(version);
+    let parts = release
+        .split('.')
+        .map(str::parse::<u64>)
+        .collect::<Result<Vec<_>, _>>();
+    matches!(parts.as_deref(), Ok([major, minor, patch]) if (*major, *minor, *patch) >= minimum)
+}
+
 /// What adapters report to the task actor.
 #[derive(Debug)]
 pub enum AgentEvent {

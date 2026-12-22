@@ -11,9 +11,8 @@ use serde_json::Value;
 use super::{Daemon, State, cursor_key, render, within};
 use crate::{agent, store::Event};
 
-/// An ID for one handover: what `inbox`, `result` or a push gave a caller at once. A message
-/// axiopera sends into a host session carries one as its `clientUserMessageId`, where the agent
-/// does not read it.
+/// An ID for one handover: what `inbox`, `result` or a push gave a caller at once.
+/// Codex carries it in the tool name or the user message's client ID.
 pub(super) fn mark() -> String {
     format!(
         "axiopera:{}",

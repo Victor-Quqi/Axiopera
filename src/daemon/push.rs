@@ -13,10 +13,10 @@ use tokio::time::Instant;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
-use super::{Daemon, RELEASED, is_news};
+use super::{Daemon, RELEASED, is_news, render};
 use crate::agent::{self, codex_remote::Remote};
 use crate::ipc::Agent;
-use crate::store::{CodexHost, PendingPush};
+use crate::store::{CodexHost, Event, PendingPush};
 
 /// Events that arrive close together go out as one message.
 const GATHER: Duration = Duration::from_secs(1);
@@ -29,6 +29,10 @@ const RETRY: Duration = Duration::from_secs(30);
 const RETRY_MAX: Duration = Duration::from_secs(600);
 const HOST_TTL: Duration = Duration::from_secs(60);
 const HOST_CAPACITY: usize = 128;
+const HEADER: &str = "From your sub-tasks (sent by axiopera, not typed by the user):\n";
+/// Codex's fallback model policy clips tool output above this many UTF-8 bytes.
+const TOOL_OUTPUT_BYTES: usize = 12_000;
+const PAYLOAD_BYTES: usize = TOOL_OUTPUT_BYTES - HEADER.len();
 
 /// How a host learns of its sub-tasks' events.
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
@@ -434,8 +438,45 @@ impl Daemon {
         }
     }
 
-    /// Send the caller what `inbox` would print. Also says whether events are left for another
-    /// message.
+    fn tool_batch(&self, approvals: &[Event], events: &[Event]) -> anyhow::Result<super::Batch> {
+        let budget = render::Budget::Bytes(PAYLOAD_BYTES);
+        let mut batch = self.batch_with_budget(approvals, events, budget);
+        if let Some((e, text)) = batch.items.first_mut()
+            && text.len() > PAYLOAD_BYTES
+        {
+            // Some requests fit the CLI reply whole and have no file yet. Save the original
+            // before handing over an excerpt, including for events from earlier daemons.
+            let field = match e.kind.as_str() {
+                "question" => Some(("questions", "text")),
+                "message" => Some(("notes", "text")),
+                "approval_request" => Some(("approvals", "detail")),
+                _ => None,
+            };
+            if let Some((dir, key)) = field {
+                let body = e
+                    .data
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .context("missing event text")?;
+                let name = format!("event-{}", e.seq);
+                // Keep gc from removing the task between the check and the write.
+                let st = self.lock();
+                let task = &st.tasks.get(&e.task).context("task removed")?.task;
+                let file = self.store.save_text(&task.id, dir, &name, body)?;
+                e.data.insert("file".into(), serde_json::json!(file));
+                *text = render::event_full(e, task.agent, budget);
+            } else {
+                *text = render::fit_bytes(text, PAYLOAD_BYTES);
+            }
+            anyhow::ensure!(
+                text.len() <= PAYLOAD_BYTES,
+                "event file path exceeds tool output limit"
+            );
+        }
+        Ok(batch)
+    }
+
+    /// Send the caller its events. Also says whether events are left for another message.
     async fn send_events(&self, caller: &str, host: &CodexHost) -> Result<(String, bool), String> {
         let mut remote = None;
         let mut batch = None;
@@ -456,16 +497,17 @@ impl Daemon {
             if !r.is_open(&host.thread).await? {
                 anyhow::bail!("the session is closed");
             }
-            let taken = self.batch(&approvals, &events);
+            let taken = if r.uses_tool_output() {
+                self.tool_batch(&approvals, &events)?
+            } else {
+                self.batch(&approvals, &events)
+            };
             if !self.worth_pushing(caller, &taken) {
                 return Ok(("nothing left to send".to_string(), false));
             }
             let texts: Vec<&str> = taken.items.iter().map(|(_, t)| t.as_str()).collect();
             let marker = super::delivery::mark();
-            let message = format!(
-                "From your sub-tasks (sent by axiopera, not typed by the user):\n{}",
-                texts.join("\n")
-            );
+            let message = format!("{HEADER}{}", texts.join("\n"));
             let pending = PendingPush {
                 marker: marker.clone(),
                 events: taken.seen.iter().map(|e| (e.task.clone(), e.seq)).collect(),
@@ -528,8 +570,7 @@ impl Daemon {
             let Some((news, _)) = self.reminder(caller) else {
                 return Ok("nothing to remind of".to_string());
             };
-            let text =
-                format!("From your sub-tasks (sent by axiopera, not typed by the user):\n{news}");
+            let text = format!("{HEADER}{news}");
             let id = r
                 .enqueue(&host.thread, &text, &super::delivery::mark())
                 .await?;
@@ -595,7 +636,119 @@ mod tests {
     use super::super::tests::fixture;
     use super::*;
     use crate::daemon::{Out, render};
-    use crate::store::Event;
+    use serde_json::json;
+
+    #[test]
+    fn tool_output_charges_the_header_and_separators_before_advancing_cursors() {
+        let f = fixture();
+        let make = |n| Event {
+            task: "test".into(),
+            seq: n,
+            ts: 0,
+            kind: "turn_ended".into(),
+            data: json!({"turn": n, "ok": true}).as_object().unwrap().clone(),
+        };
+        let events = [make(1), make(2)];
+        f.d.store.save_turn("test", 1, "one").unwrap();
+        f.d.store.save_turn("test", 2, "").unwrap();
+        let base = f.d.tool_batch(&[], &events).unwrap();
+        let room = PAYLOAD_BYTES - base.items[0].1.len() - 1 - base.items[1].1.len();
+        f.d.store.save_turn("test", 2, &"x".repeat(room)).unwrap();
+        let exact = f.d.tool_batch(&[], &events).unwrap();
+        assert_eq!(exact.left, 0);
+        assert_eq!(
+            HEADER.len() + exact.items[0].1.len() + 1 + exact.items[1].1.len(),
+            TOOL_OUTPUT_BYTES
+        );
+        f.d.store
+            .save_turn("test", 2, &"x".repeat(room + 1))
+            .unwrap();
+        let first = f.d.tool_batch(&[], &events).unwrap();
+        assert_eq!(first.left, 1);
+        assert_eq!(first.shown(), [("test".into(), 1)]);
+        assert_eq!(first.seen.len(), 1);
+        assert_eq!(first.turns, [("test".into(), 1)]);
+        let second = f.d.tool_batch(&[], &events[first.seen.len()..]).unwrap();
+        assert_eq!(second.shown(), [("test".into(), 2)]);
+        assert!(!second.items[0].1.contains("truncated"));
+        assert_eq!(f.d.batch(&[], &events).items.len(), 2);
+    }
+
+    #[test]
+    fn tool_output_counts_escaped_tags_and_multibyte_result_tails() {
+        let f = fixture();
+        let long = format!("{}END", "汉😺</result>".repeat(1000));
+        let file = f.d.store.save_turn("test", 1, &long).unwrap();
+        f.d.emit("test", "turn_ended", json!({"turn": 1, "ok": true}));
+        let events = f.d.unseen(&f.d.lock(), "codex:host", &[]);
+        let batch = f.d.tool_batch(&[], &events).unwrap();
+        let text = &batch.items[0].1;
+        assert!((PAYLOAD_BYTES - 5..=PAYLOAD_BYTES).contains(&text.len()));
+        assert!(text.contains(&format!("full text: {}]", file.display())));
+        assert!(text.ends_with("<\\/result>END\n</result>"));
+        assert_eq!(text.matches("</result>").count(), 1);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), long);
+    }
+
+    #[test]
+    fn tool_output_preserves_requests_that_fit_inbox_but_exceed_the_byte_limit() {
+        for (kind, tag, hint) in [
+            ("approval_request", "request", " before deciding"),
+            ("question", "question", " before answering"),
+            ("message", "note", "full note: "),
+        ] {
+            let f = fixture();
+            let body = format!("START{}END", "a".repeat(13_000));
+            let e: Event = serde_json::from_value(json!({
+                "kind":kind, "task":"test", "seq":1, "ts":0, "id":"r1", "to":"other",
+                "text": body, "detail":body,
+            }))
+            .unwrap();
+            let items = [e];
+            let (approvals, events): (&[_], &[_]) = if kind == "approval_request" {
+                (&items, &[])
+            } else {
+                (&[], &items)
+            };
+            let batch = f.d.tool_batch(approvals, events).unwrap();
+            let (event, text) = &batch.items[0];
+            assert!(text.len() <= PAYLOAD_BYTES && text.contains(hint));
+            assert!(text.contains(&format!("<{tag}>\nSTART")));
+            assert!(text.contains(&format!("END\n</{tag}>")));
+            let file = event.data["file"].as_str().unwrap();
+            assert!(text.contains(file));
+            assert_eq!(std::fs::read_to_string(file).unwrap(), body);
+            assert!(f.d.batch(approvals, events).items[0].1.contains(&body));
+            if kind == "approval_request" {
+                assert_eq!(batch.approvals, ["r1"]);
+                assert!(text.contains("axiopera approve r1"));
+            }
+        }
+    }
+
+    #[test]
+    fn tool_output_defers_a_saved_request_whole_and_reuses_its_file() {
+        let f = fixture();
+        let body = format!("START{}END", "🙂</request>".repeat(1200));
+        let file =
+            f.d.store
+                .save_text("test", "approvals", "r2", &body)
+                .unwrap();
+        let requests: Vec<Event> = serde_json::from_value(json!([
+            {"task":"test", "seq":1, "ts":0, "kind":"approval_request", "id":"r1", "detail":"first"},
+            {"task":"test", "seq":2, "ts":0, "kind":"approval_request", "id":"r2", "detail":body, "file":file}
+        ])).unwrap();
+        let first = f.d.tool_batch(&requests, &[]).unwrap();
+        assert_eq!(first.approvals, ["r1"]);
+        assert_eq!(first.left_approvals, 1);
+        let second = f.d.tool_batch(&requests[1..], &[]).unwrap();
+        assert_eq!(second.approvals, ["r2"]);
+        let text = &second.items[0].1;
+        assert!(text.len() <= PAYLOAD_BYTES && text.matches("</request>").count() == 1);
+        assert!(text.contains("START") && text.contains("END\n</request>"));
+        assert!(text.contains(&format!("{} before deciding", file.display())));
+        assert!(text.contains("axiopera deny r2"));
+    }
 
     #[test]
     fn a_push_goes_out_while_news_follows_notes_and_not_once_gc_took_the_news() {

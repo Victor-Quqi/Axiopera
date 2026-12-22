@@ -16,6 +16,71 @@ pub const RESPONSE_TOKENS: usize = 4_500;
 /// their ends and point to a file.
 pub const WHOLE_TOKENS: usize = 3_500;
 
+#[derive(Clone, Copy)]
+pub(super) enum Budget {
+    Tokens(usize),
+    Bytes(usize),
+}
+
+impl Budget {
+    /// The first event always goes out. Only a tool output joins records with newlines.
+    pub fn take(&mut self, text: &str, first: bool) -> bool {
+        let (left, cost) = match self {
+            Self::Tokens(n) => (n, tokens(text)),
+            Self::Bytes(n) => (n, text.len() + usize::from(!first)),
+        };
+        let fits = first || cost <= *left;
+        *left = left.saturating_sub(cost);
+        fits
+    }
+
+    fn fits(self, text: &str, tag: &str) -> bool {
+        match self {
+            Self::Tokens(n) => tokens(text) <= n,
+            Self::Bytes(n) => {
+                text.len() <= n && text.matches(&format!("</{tag}>")).count() <= n - text.len()
+            }
+        }
+    }
+
+    fn room(self, note: &str) -> usize {
+        match self {
+            Self::Tokens(n) => n.saturating_sub(tokens(note)) * 4,
+            Self::Bytes(n) => n.saturating_sub(note.len()),
+        }
+    }
+
+    /// Count the extra backslash only for closing tags in the part we keep.
+    fn keep<'a>(self, text: &'a str, tag: &str, mut room: usize, tail: bool) -> &'a str {
+        let close = format!("</{tag}>");
+        let mut chars = text.char_indices();
+        let mut bytes = 0;
+        while let Some((i, c)) = if tail {
+            chars.next_back()
+        } else {
+            chars.next()
+        } {
+            let cost = match self {
+                Self::Tokens(_) if c.is_ascii() => 1,
+                Self::Tokens(_) => 4,
+                Self::Bytes(_) => {
+                    c.len_utf8() + usize::from(c == '<' && text[i..].starts_with(&close))
+                }
+            };
+            if cost > room {
+                break;
+            }
+            room -= cost;
+            bytes += c.len_utf8();
+        }
+        if tail {
+            &text[text.len() - bytes..]
+        } else {
+            &text[..bytes]
+        }
+    }
+}
+
 /// Characters of free text in a one-line event.
 const LINE: usize = 200;
 /// Characters of a preview in a reminder line.
@@ -248,41 +313,50 @@ pub fn event_line(e: &Event, agent: Agent) -> String {
 
 /// An event as `inbox` hands it over: what a sub-agent wrote in full, set off in tags. A
 /// finished turn's result is added by the caller.
-pub fn event_full(e: &Event, agent: Agent) -> String {
+pub(super) fn event_full(e: &Event, agent: Agent, budget: Budget) -> String {
     let who = format!("[{} {}]", e.task, agent_name(agent));
-    let s = |k: &str| get(e, k).as_str().unwrap_or("").to_string();
-    // Too long to show whole: its ends, and the file that has all of it.
-    let whole = |k: &str, then: &str| {
-        let text = s(k);
-        match get(e, "file").as_str() {
-            Some(file) if tokens(&text) > WHOLE_TOKENS => {
-                excerpt(&text, WHOLE_TOKENS, Path::new(file), then)
-            }
-            _ => text,
+    let s = |k: &str| get(e, k).as_str().unwrap_or("");
+    let id = s("id");
+    let (head, tag, text, then, action) = match e.kind.as_str() {
+        "question" => (
+            format!("{who} asks {id}:\n"),
+            "question",
+            s("text"),
+            " before answering",
+            format!("\nanswer with: axiopera reply {id} \"...\""),
+        ),
+        "approval_request" => (
+            format!("{who} needs approval {id}:\n"),
+            "request",
+            s("detail"),
+            " before deciding",
+            format!("\ndecide with: axiopera approve {id}  |  axiopera deny {id} --reason \"...\""),
+        ),
+        "message" => (
+            format!("{who} told {}:\n", s("to")),
+            "note",
+            s("text"),
+            "",
+            String::new(),
+        ),
+        "failed" => return format!("{who} failed: {}", s("error")),
+        _ => return event_line(e, agent),
+    };
+    let body_budget = match budget {
+        Budget::Tokens(_) => Budget::Tokens(WHOLE_TOKENS),
+        Budget::Bytes(limit) => {
+            let frame = head.len() + tagged(tag, "").len() + action.len();
+            Budget::Bytes(limit.saturating_sub(frame))
         }
     };
-    match e.kind.as_str() {
-        "question" => format!(
-            "{who} asks {}:\n{}\nanswer with: axiopera reply {} \"...\"",
-            s("id"),
-            tagged("question", &whole("text", " before answering")),
-            s("id")
-        ),
-        "approval_request" => format!(
-            "{who} needs approval {}:\n{}\ndecide with: axiopera approve {}  |  axiopera deny {} --reason \"...\"",
-            s("id"),
-            tagged("request", &whole("detail", " before deciding")),
-            s("id"),
-            s("id")
-        ),
-        "message" => format!(
-            "{who} told {}:\n{}",
-            s("to"),
-            tagged("note", &whole("text", ""))
-        ),
-        "failed" => format!("{who} failed: {}", s("error")),
-        _ => event_line(e, agent),
-    }
+    let body = if let Some(file) = get(e, "file").as_str()
+        && !body_budget.fits(text, tag)
+    {
+        tagged(tag, &excerpt(text, tag, body_budget, Path::new(file), then))
+    } else {
+        tagged(tag, text)
+    };
+    format!("{head}{body}{action}")
 }
 
 /// Text from a sub-agent, set off so that nothing in it reads as axiopera's own output.
@@ -292,9 +366,9 @@ pub fn tagged(tag: &str, text: &str) -> String {
     format!("<{tag}>\n{text}\n{close}")
 }
 
-/// The start and end of a text within `max_tokens`, with how much is left out and where the
+/// The start and end of a text within budget, with how much is left out and where the
 /// whole text is; nonempty `then` requires reading it before that action.
-pub fn excerpt(text: &str, max_tokens: usize, path: &Path, then: &str) -> String {
+fn excerpt(text: &str, tag: &str, budget: Budget, path: &Path, then: &str) -> String {
     let total = text.chars().count();
     let read = if then.is_empty() {
         "full note:"
@@ -307,31 +381,17 @@ pub fn excerpt(text: &str, max_tokens: usize, path: &Path, then: &str) -> String
             path.display()
         )
     };
-    let mut room = max_tokens.saturating_sub(tokens(&note(total))) * 4 / 2;
-    let fit = |chars: &mut dyn Iterator<Item = char>, room: &mut usize| {
-        let mut kept = 0;
-        for c in chars {
-            let cost = if c.is_ascii() { 1 } else { 4 };
-            if cost > *room {
-                break;
-            }
-            *room -= cost;
-            kept += 1;
-        }
-        kept
-    };
-    let mut tail_room = room;
-    let head = fit(&mut text.chars(), &mut room);
-    let tail = fit(&mut text.chars().rev().take(total - head), &mut tail_room);
-    let start: String = text.chars().take(head).collect();
-    let end: String = text.chars().skip(total - tail).collect();
-    format!("{start}{}{end}", note(total - head - tail))
+    let room = budget.room(&note(total)) / 2;
+    let start = budget.keep(text, tag, room, false);
+    let end = budget.keep(&text[start.len()..], tag, room, true);
+    let omitted = total - start.chars().count() - end.chars().count();
+    format!("{start}{}{end}", note(omitted))
 }
 
-/// The text as is, or its tail within `max_tokens` with a note on what is shown and where the
+/// The text as is, or its tail within budget with a note on what is shown and where the
 /// rest is.
-pub fn result_body(text: &str, path: &Path, max_tokens: usize) -> String {
-    if tokens(text) <= max_tokens {
+pub(super) fn result_body(text: &str, path: &Path, budget: Budget) -> String {
+    if budget.fits(text, "result") {
         return text.to_string();
     }
     let total = text.chars().count();
@@ -342,17 +402,7 @@ pub fn result_body(text: &str, path: &Path, max_tokens: usize) -> String {
         )
     };
     // Sized with the longest note it can get.
-    let mut room = max_tokens.saturating_sub(tokens(&note(total))) * 4;
-    let mut start = text.len();
-    for (i, c) in text.char_indices().rev() {
-        let cost = if c.is_ascii() { 1 } else { 4 };
-        if cost > room {
-            break;
-        }
-        room -= cost;
-        start = i;
-    }
-    let tail = &text[start..];
+    let tail = budget.keep(text, "result", budget.room(&note(total)), true);
     format!("{}{tail}", note(tail.chars().count()))
 }
 
@@ -426,7 +476,7 @@ mod tests {
     #[test]
     fn long_results_keep_the_tail_within_budget() {
         let text = format!("{}END", "中".repeat(20_000));
-        let out = result_body(&text, Path::new("x.md"), 1_000);
+        let out = result_body(&text, Path::new("x.md"), Budget::Tokens(1_000));
         let shown = out.split_once("…").unwrap().1.chars().count();
         assert!(out.starts_with(&format!(
             "[truncated: showing the last {shown} of 20003 characters; full text: x.md]"
@@ -438,11 +488,23 @@ mod tests {
     #[test]
     fn long_requests_keep_both_ends_within_budget() {
         let text = format!("START{}END", "命".repeat(10_000));
-        let out = excerpt(&text, 1_000, Path::new("r1.txt"), " before deciding");
+        let out = excerpt(
+            &text,
+            "request",
+            Budget::Tokens(1_000),
+            Path::new("r1.txt"),
+            " before deciding",
+        );
         assert!(out.starts_with("START") && out.ends_with("END"));
         assert!(out.contains("characters omitted; read all of it in r1.txt before deciding"));
         assert!(tokens(&out) <= 1_000);
-        let note = excerpt(&text, 1_000, Path::new("note.txt"), "");
+        let note = excerpt(
+            &text,
+            "note",
+            Budget::Tokens(1_000),
+            Path::new("note.txt"),
+            "",
+        );
         assert!(note.contains("full note: note.txt"));
         assert!(!note.contains("read all"));
         assert!(note.starts_with("START") && note.ends_with("END"));
@@ -471,7 +533,10 @@ mod tests {
 
     #[test]
     fn short_results_are_untouched() {
-        assert_eq!(result_body("done", Path::new("x.md"), 100), "done");
+        assert_eq!(
+            result_body("done", Path::new("x.md"), Budget::Tokens(100)),
+            "done"
+        );
     }
 
     #[test]

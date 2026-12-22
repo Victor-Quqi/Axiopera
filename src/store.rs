@@ -232,6 +232,13 @@ impl Store {
         self.dir(id).join(kind).join(format!("{name}.txt"))
     }
 
+    pub fn save_text(&self, id: &str, kind: &str, name: &str, text: &str) -> Result<PathBuf> {
+        let file = self.text_path(id, kind, name);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(&file, text)?;
+        Ok(file)
+    }
+
     /// Where a message the task's agent was given is kept whole, by the sequence number of the
     /// event that tells it was given.
     pub fn message_path(&self, id: &str, seq: u64) -> PathBuf {
@@ -442,7 +449,7 @@ pub struct Ledger {
 /// A batch written without an acknowledged reply, recoverable after a daemon restart.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct PendingPush {
-    /// The `clientUserMessageId` its message was sent with, which a read-back finds it by.
+    /// Identifies the batch in Codex's tool name or user message client ID.
     pub marker: String,
     pub events: Vec<(String, u64)>,
     /// Those of them its message shows, for the record of the delivery.

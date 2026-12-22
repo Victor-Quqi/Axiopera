@@ -18,6 +18,7 @@ pub struct Remote {
     buf: Vec<u8>,
     /// Through the shared daemon rather than a private app-server.
     shared: bool,
+    tool_output: bool,
     next: u64,
     /// A message went out and was not refused.
     sent: bool,
@@ -47,7 +48,7 @@ impl Remote {
         if !head.starts_with(b"HTTP/1.1 101") {
             bail!("the Codex daemon refused the connection");
         }
-        r.initialize(None).await?;
+        r.initialize().await?;
         Ok(r)
     }
 
@@ -55,8 +56,7 @@ impl Remote {
     /// writes its queue, but runs none.
     pub async fn private(exe: &Path, codex_home: Option<&Path>) -> Result<Remote> {
         let mut r = Remote::spawn(exe, codex_home, &["app-server"], false)?;
-        // The queue is an experimental API.
-        r.initialize(Some(json!({"experimentalApi": true}))).await?;
+        r.initialize().await?;
         Ok(r)
     }
 
@@ -83,18 +83,20 @@ impl Remote {
             _child: child,
             buf: Vec::new(),
             shared,
+            tool_output: false,
             next: 0,
             sent: false,
         })
     }
 
-    async fn initialize(&mut self, capabilities: Option<Value>) -> Result<()> {
-        let mut params =
-            json!({"clientInfo": {"name": "axiopera", "version": env!("CARGO_PKG_VERSION")}});
-        if let Some(c) = capabilities {
-            params["capabilities"] = c;
-        }
-        self.call("initialize", params).await?;
+    async fn initialize(&mut self) -> Result<()> {
+        // The queue and, on Codex 0.150, thread/turns/list require the experimental API.
+        let params = json!({
+            "clientInfo": {"name": "axiopera", "version": env!("CARGO_PKG_VERSION")},
+            "capabilities": {"experimentalApi": true},
+        });
+        let server = self.call("initialize", params).await?;
+        self.tool_output = supports_tool_output(&server);
         self.send(json!({"method": "initialized", "params": {}}))
             .await
     }
@@ -118,9 +120,25 @@ impl Remote {
         }
     }
 
-    /// Into the running turn, or as a new turn if the session is idle. Returns which. `id` goes
-    /// with the message as its `clientUserMessageId`, outside the text the agent reads.
+    pub fn uses_tool_output(&self) -> bool {
+        self.tool_output
+    }
+
+    /// Codex routes tool output into the running turn or starts one atomically. The batch
+    /// name survives a reload, so a lost acknowledgement can be checked without the body.
     pub async fn message(&mut self, thread: &str, text: &str, id: &str) -> Result<&'static str> {
+        if self.tool_output {
+            self.sent = true;
+            self.call(
+                "turn/start",
+                json!({
+                    "threadId": thread, "input": [],
+                    "toolOutput": {"namespace": "axiopera", "name": batch_name(id), "output": text},
+                }),
+            )
+            .await?;
+            return Ok("sent tool output");
+        }
         let input = json!([{"type": "text", "text": text}]);
         let mut last_err = None;
         // The session may start or end a turn between our look and our message.
@@ -166,9 +184,8 @@ impl Remote {
         self.sent
     }
 
-    /// Whether the session has the user message sent with `id`. Codex keeps the ID with the
-    /// message, also in a session loaded again from disk. A message steered into a running turn
-    /// is not listed yet when the steer is accepted.
+    /// Check either receipt format, even if the daemon changed versions since the push.
+    /// Input to a running turn can take a while to appear in its items.
     pub async fn contains_message(&mut self, thread: &str, id: &str) -> Result<bool> {
         let mut cursor = Value::Null;
         loop {
@@ -216,7 +233,7 @@ impl Remote {
     }
 
     /// Queue a message for the session's next turn; returns the ID it has in the queue. `id` goes
-    /// with it as its `clientUserMessageId`, as with `message`.
+    /// with it as its `clientUserMessageId`.
     pub async fn enqueue(&mut self, thread: &str, text: &str, id: &str) -> Result<String> {
         let added = self
             .call(
@@ -395,12 +412,27 @@ impl Remote {
     }
 }
 
+// Older daemons can ignore toolOutput while accepting an empty turn. Check the server's
+// version before sending, since the proxy executable may already have been upgraded.
+fn supports_tool_output(server: &Value) -> bool {
+    server["userAgent"]
+        .as_str()
+        .and_then(|ua| ua.split_ascii_whitespace().next())
+        .and_then(|product| product.rsplit_once('/'))
+        .is_some_and(|(_, version)| super::at_least(version, (0, 151, 0)))
+}
+
+fn batch_name(id: &str) -> String {
+    format!("batch_{}", id.strip_prefix("axiopera:").unwrap_or(id))
+}
+
 fn has_message(turn: &Value, id: &str) -> bool {
-    turn["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|item| item["type"] == "userMessage" && item["clientId"] == id)
+    turn["items"].as_array().into_iter().flatten().any(|item| {
+        (item["type"] == "functionCallOutput"
+            && item["namespace"] == "axiopera"
+            && item["name"] == batch_name(id))
+            || (item["type"] == "userMessage" && item["clientId"] == id)
+    })
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -427,15 +459,42 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn receipt_matches_only_the_user_message_sent_with_the_id() {
+    fn tool_output_requires_a_known_capable_daemon() {
         use serde_json::json;
-        let id = "axiopera:batch";
+        for (agent, expected) in [
+            ("codex-tui/0.150.0 (Windows 10.0.0) axiopera/0.179.0", false),
+            ("codex-tui/0.151.0 (Windows 10.0.0)", true),
+            ("axiopera/0.179.0", true),
+            ("codex/1.0.0", true),
+            ("codex/unknown", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                super::supports_tool_output(&json!({"userAgent": agent})),
+                expected,
+                "{agent}"
+            );
+        }
+        assert!(!super::supports_tool_output(&json!({})));
+    }
+
+    #[test]
+    fn receipt_matches_only_our_tool_output_or_the_legacy_message_id() {
+        use serde_json::json;
+        let id = "axiopera:123abc456def";
         let turn = json!({"items": [
             {"type": "agentMessage", "id": id, "text": id},
+            {"type": "functionCall", "namespace": "axiopera", "name": "batch_123abc456def"},
+            {"type": "functionCallOutput", "namespace": "other", "name": "batch_123abc456def"},
+            {"type": "functionCallOutput", "namespace": "axiopera", "name": "batch_other", "output": id},
             {"type": "userMessage", "clientId": null, "content": [{"text": id}]},
             {"type": "userMessage", "clientId": "axiopera:other", "content": [{"text": "result"}]}
         ]});
         assert!(!super::has_message(&turn, id));
+        let turn = json!({"items": [
+            {"type": "functionCallOutput", "namespace": "axiopera", "name": "batch_123abc456def"}
+        ]});
+        assert!(super::has_message(&turn, id));
         let turn = json!({"items": [
             {"type": "userMessage", "clientId": id, "content": [{"text": "result"}]}
         ]});

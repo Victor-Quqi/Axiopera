@@ -12,21 +12,12 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use super::rpc::{Incoming, Rpc, RpcError};
-use super::{AgentEvent, Decision, Events, Inputs, Proc, StartSpec, Steer};
+use super::{AgentEvent, Decision, Events, Inputs, Proc, StartSpec, Steer, at_least};
 use crate::{identity, ipc::Tier, paths};
 
 pub(super) fn initialize() -> Value {
     json!({"protocolVersion":1,"clientCapabilities":{},
            "clientInfo":{"name":"axiopera","version":env!("CARGO_PKG_VERSION")}})
-}
-
-fn at_least(version: &str, minimum: (u64, u64, u64)) -> bool {
-    let release = version.split('+').next().unwrap_or(version);
-    let parts = release
-        .split('.')
-        .map(str::parse::<u64>)
-        .collect::<Result<Vec<_>, _>>();
-    matches!(parts.as_deref(), Ok([major, minor, patch]) if (*major, *minor, *patch) >= minimum)
 }
 
 fn bridge_tool(name: &str, tier: Tier) -> bool {
