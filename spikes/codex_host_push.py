@@ -15,6 +15,7 @@ usage: python codex_host_push.py   (Windows needs pywinpty)
 import base64
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -39,7 +40,9 @@ class Daemon:
         head, self.buf = self.buf.split(b"\r\n\r\n", 1)
         if not head.startswith(b"HTTP/1.1 101"):
             raise RuntimeError(f"no WebSocket upgrade: {head[:80]!r}")
-        self.call("initialize", {"clientInfo": {"name": "axiopera-spike", "version": "0"}})
+        server = self.call("initialize", {"clientInfo": {"name": "axiopera-spike", "version": "0"},
+                                          "capabilities": {"experimentalApi": True}})
+        self.version = server["userAgent"].split()[0].rsplit("/", 1)[-1]
         self.send({"method": "initialized", "params": {}})
 
     def pump(self):
@@ -125,9 +128,21 @@ class Daemon:
         kill_tree(self.p.pid)
 
 
-def user_texts(turn):
-    items = turn.get("items", [])
-    return [c.get("text", "") for i in items if i.get("type") == "userMessage" for c in i.get("content", [])]
+def check_push(turn, marker, version):
+    items = turn["items"]
+    users = [i for i in items if i["type"] == "userMessage"
+             and any(marker in c.get("text", "") for c in i["content"])]
+    outputs = [i for i in items if i["type"] == "functionCallOutput" and marker in i.get("output", "")]
+    release = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\+.*)?", version)
+    if release and tuple(map(int, release.groups())) >= (0, 151, 0):
+        assert not users and len(outputs) == 1, "expected a single tool output"
+        result = outputs[0]
+        assert result["namespace"] == "axiopera" and re.fullmatch(r"batch_[a-f0-9]{12}", result["name"])
+        assert len(result["output"].encode()) <= 12_000
+        return result["type"]
+    assert not outputs and len(users) == 1, "expected a single legacy message"
+    assert re.fullmatch(r"axiopera:[a-f0-9]{12}", users[0]["clientId"])
+    return users[0]["type"]
 
 
 def main():
@@ -171,8 +186,8 @@ def main():
         log("spawn alpha:", axiopera("spawn", "claude", "--tier", "read", "--model", "haiku", "--name", "alpha",
                                      "Reply with exactly ALPHA").splitlines()[-1])
         turns = daemon.wait_idle(tid, 2, 240)
-        pushed = [t for t in user_texts(turns[-1]) if t.startswith("From your sub-tasks") and "ALPHA" in t]
-        log("idle:", "new turn" if len(turns) == 2 and pushed else "NOT pushed", "|", " / ".join(pushed)[:200])
+        assert len(turns) == 2, "the idle push should start exactly one turn"
+        log("idle: new turn", check_push(turns[-1], "ALPHA", daemon.version))
 
         # Busy host: the result should be steered into the running turn.
         daemon.call("turn/start", {"threadId": tid, "input": [{"type": "text", "text":
@@ -181,8 +196,8 @@ def main():
         log("spawn bravo:", axiopera("spawn", "claude", "--tier", "read", "--model", "haiku", "--name", "bravo",
                                      "Reply with exactly BRAVO").splitlines()[-1])
         turns = daemon.wait_idle(tid, 3, 300)
-        steered = [t for t in user_texts(turns[-1]) if "BRAVO" in t]
-        log("busy:", "steered" if len(turns) == 3 and steered else f"NOT steered ({len(turns)} turns)")
+        assert len(turns) == 3, "the busy push should join the running turn"
+        log("busy: same turn", check_push(turns[-1], "BRAVO", daemon.version))
 
         # A turn started from a connection that is gone needs approval.
         other = Daemon()
