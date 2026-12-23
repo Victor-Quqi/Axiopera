@@ -371,10 +371,9 @@ impl Daemon {
         let store = Store::new(&opts.home);
         let mut ledger = Ledger::load(&opts.home)?;
         let mut tasks = HashMap::new();
-        let mut recovered_timeouts = Vec::new();
         let mut seq = 0;
         let (loaded, mut errors) = store.recover_tasks()?;
-        for mut task in loaded {
+        for task in loaded {
             let mut deliverable = Vec::new();
             if let Some(warning) = store
                 .recover_events(&task.id, |event| {
@@ -389,26 +388,6 @@ impl Daemon {
                     "recovering {}: {warning}; original event log retained",
                     task.id
                 ));
-            }
-            if task.status == Status::Cancelled
-                && deliverable
-                    .iter()
-                    .rev()
-                    .find(|e| matches!(e.kind.as_str(), "cancelled" | "interrupted"))
-                    .is_some_and(|e| {
-                        e.kind == "cancelled"
-                            && e.data.get("by").and_then(Value::as_str) == Some("timeout")
-                    })
-            {
-                let previous_fingerprint = task.session_file.take();
-                task.status = Status::Interrupted;
-                if let Err(e) = store.save(&task) {
-                    errors.push(format!("recovering timed out task {}: {e:#}", task.id));
-                    task.status = Status::Cancelled;
-                    task.session_file = previous_fingerprint;
-                } else {
-                    recovered_timeouts.push(task.id.clone());
-                }
             }
             deliverable.sort_by_key(|event| event.seq);
             let entry = Entry {
@@ -473,9 +452,6 @@ impl Daemon {
         };
         for error in errors {
             d.log(&error);
-        }
-        for id in recovered_timeouts {
-            d.emit(&id, "interrupted", json!({"reason": "recovered a task cancelled by a previous timeout", "by": "timeout"}));
         }
         // Whatever was running when the last daemon died has lost its process.
         let ids: Vec<String> = {

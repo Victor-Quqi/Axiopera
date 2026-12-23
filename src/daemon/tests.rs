@@ -2649,22 +2649,30 @@ fn failed_ledger_save_does_not_advance_in_memory_cursors() {
 }
 
 #[test]
-fn only_legacy_timeouts_are_migrated_to_resumable_tasks() {
-    let f = fixture_with(&[json!({"id":"manual"}), json!({"id":"unknown"})]);
-    for id in ["test", "manual", "unknown"] {
-        f.d.try_update(id, |t| t.status = Status::Cancelled)
-            .unwrap();
+fn restart_preserves_stopped_tasks_and_their_session_fingerprints() {
+    let fingerprint = store::Fingerprint {
+        path: "session".into(),
+        len: 7,
+        modified_ms: 10,
+    };
+    let f = fixture_with(&[
+        json!({"id":"cancelled", "status":"cancelled", "session_file":fingerprint}),
+        json!({"id":"interrupted", "status":"interrupted", "session_file":fingerprint}),
+    ]);
+    for id in ["cancelled", "interrupted"] {
+        f.d.try_emit(id, id, json!({"by":"timeout"})).unwrap();
     }
-    f.d.try_emit("test", "cancelled", json!({"by":"timeout"}))
-        .unwrap();
-    f.d.try_emit("manual", "cancelled", json!({"by":"user"}))
-        .unwrap();
     let again = Daemon::load(options(&f.home), None).unwrap();
-    assert_eq!(again.lock().tasks["test"].task.status, Status::Interrupted);
-    assert_eq!(again.lock().tasks["manual"].task.status, Status::Cancelled);
-    assert_eq!(again.lock().tasks["unknown"].task.status, Status::Cancelled);
-    let twice = Daemon::load(options(&f.home), None).unwrap();
-    assert_eq!(twice.lock().tasks["test"].deliverable.len(), 2);
+    let st = again.lock();
+    for (id, status) in [
+        ("cancelled", Status::Cancelled),
+        ("interrupted", Status::Interrupted),
+    ] {
+        let task = &st.tasks[id].task;
+        assert_eq!(task.status, status);
+        assert_eq!(task.session_file.as_ref(), Some(&fingerprint));
+        assert_eq!(again.store.events(id).len(), 1);
+    }
 }
 
 #[cfg(windows)]
