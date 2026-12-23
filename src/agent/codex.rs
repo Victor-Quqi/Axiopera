@@ -358,10 +358,10 @@ fn on_notification(method: &str, p: &Value, state: &Mutex<State>, events: &Event
         "thread/readState/changed" if root => s.read_state = p["readState"].clone(),
         "turn/started" if root => {
             super::report_model(events, s.model.as_deref());
-            if let Some(id) = p["turn"]["id"].as_str() {
-                if !s.done.contains(id) {
-                    s.turn = Some(id.to_string());
-                }
+            if let Some(id) = p["turn"]["id"].as_str()
+                && !s.done.contains(id)
+            {
+                s.turn = Some(id.to_string());
             }
         }
         "item/agentMessage/delta"
