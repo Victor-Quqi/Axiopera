@@ -174,6 +174,7 @@ def exercise(root, pi):
         assert task("idle")[0]["session"] == session
         del env["PI_CODING_AGENT_DIR"]
         command = json.loads(cli("--json", "detach", "probe").stdout)["data"]["command"]
+        assert command.startswith("pi --agent-dir ") and " --session " in command, command
         # Run the displayed command from a clean shell. The shim supplies only the native prompt.
         shim = root / "bin"
         shim.mkdir()

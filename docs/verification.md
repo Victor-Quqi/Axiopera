@@ -15,7 +15,7 @@
 | Windows 11 | [自定义 agent 配额对照、1.5.26 即时 MCP 加载、只读新建与 0.5.4 续接](#antigravity-cli-1526) | Antigravity CLI 1.5.26 |
 | Windows 11 | 任务派发、Pi read/full、原会话冷续接、宿主 TUI 收件、原生子任务、[模型默认值与 `top` 实际画面](#pi-与-opencode-的模型和任务显示) | Pi 1.6.0、OpenCode 2.3.2、2.4.5 |
 | Windows 11 | [DSH 任务、后台作业和宿主收件](#deepseek-harness) | DeepSeek Harness 0.3.0-rc.4 |
-| Windows 11 | [Pi 自定义配置目录的原生接管、模型配置诊断及社区插件后台子任务](#pi) | Pi 1.6.0、1.7.0 |
+| Windows 11 | [Pi 自定义配置目录的原生接管、模型配置诊断及社区插件后台子任务](#pi) | Pi 1.7.0、1.11.0 |
 | Linux，WSL2 Ubuntu 24.04 | 三家原生 Linux CLI 的端到端流程、sandbox 回连、进程组取消和 Codex 宿主推送 | Claude Code 2.1.296、Codex 0.162.1、Grok 1.0.52 |
 | Linux，WSL2 Ubuntu 24.04.4 | Pi full、OpenCode read/full 的工具、轮中追加与续接，两个原生 TUI 的忙闲收件，模型默认值与实际请求 | Pi 1.6.0、OpenCode 2.3.2 |
 | macOS | 有平台实现，真实 agent、sandbox 检测及回连尚未实测 | 未验证 |
@@ -195,7 +195,7 @@ Windows 上用真实 DSH 和本地模型夹具运行 `python spikes/dsh_managed.
 
 ### Pi
 
-Windows 上，`pi_rpc.py` 对 Pi 1.6.0 和 1.7.0 均验证了自定义配置目录的冷续接与原生接管。停止 daemon 并清除调用方的 `PI_CODING_AGENT_DIR` 后，任务沿用原目录。随后显式切换到第二个目录并移除旧目录的模型配置，任务仍用同一会话 ID 完成一轮。在新 PowerShell 中执行 `detach` 给出的命令，模型收到原对话历史。两个目录名均含空格、撇号及美元符号。[Pi 1.7.0 变更记录](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/CHANGELOG.md#170)
+Windows 上，`pi_rpc.py` 对 Pi 1.7.0 和 1.11.0 均验证了自定义配置目录的冷续接与原生接管。停止 daemon 并清除调用方的 `PI_CODING_AGENT_DIR` 后，任务沿用原目录。随后显式切换到第二个目录并移除旧目录的模型配置，任务仍用同一会话 ID 完成一轮。在新 PowerShell 中执行 `detach` 给出的 `pi --agent-dir … --session …`，模型收到原对话历史。两个目录名均含空格、撇号及美元符号。[Pi 1.7.0 变更记录](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/CHANGELOG.md#170)
 
 两版的 `pi_models.py` 用例均覆盖 `models.json` 语法错误和字段类型错误。查询返回错误类别，没有可用模型时，失败任务也显示该类别。另一个扩展注册可用模型时，查询列出该模型，实际派发完成并在日志中记录配置警告。
 
