@@ -27,7 +27,7 @@ use crate::identity;
 use crate::ipc::{self, Agent, Envelope, ErrorCode, Reply, Request};
 use crate::paths;
 use crate::platform;
-use crate::store::{self, Event, Ledger, Status, Store, Task};
+use crate::store::{self, Event, Ledger, Message, Status, Store, Task};
 use push::Reach;
 
 pub use task::Cmd;
@@ -199,9 +199,9 @@ struct Entry {
     /// Caller environment for starting the agent. Kept in memory only.
     env: Option<Vec<(String, String)>>,
     /// Input for the next turn when no actor can take it right now.
-    pending: Vec<String>,
+    pending: Vec<Message>,
     /// Notes from siblings, read at the start of its next turn; they do not start one.
-    mail: Vec<String>,
+    mail: Vec<Message>,
     /// Events for `inbox`, in order.
     deliverable: Vec<Event>,
     approval_events: HashMap<String, Vec<usize>>,
@@ -564,8 +564,43 @@ impl Daemon {
         }
     }
 
-    fn emit_with(&self, task: &str, kind: &str, data: Value, message: Option<&str>) -> Result<()> {
+    // An adapter may first report an automatic wake as output, or report only its result.
+    fn ensure_turn(&self, st: &mut State, task: &str) -> Result<()> {
+        if let Some(entry) = st.tasks.get(task).filter(|e| !e.in_turn) {
+            let turn = entry.task.turns + 1;
+            self.append_event(st, task, "turn_started", json!({"turn": turn}), None)?;
+        }
+        Ok(())
+    }
+
+    fn emit_with(
+        &self,
+        task: &str,
+        kind: &str,
+        mut data: Value,
+        message: Option<&str>,
+    ) -> Result<()> {
         let mut st = self.lock();
+        if matches!(kind, "tool" | "said") {
+            self.ensure_turn(&mut st, task)?;
+        }
+        if message.is_some() {
+            let entry = &st.tasks[task];
+            // The adapter can queue an input while the actor still has a turn end to process.
+            data["turn"] =
+                json!(entry.task.turns + 1 + u32::from(entry.in_turn && data["queued"] == true));
+        }
+        self.append_event(&mut st, task, kind, data, message)
+    }
+
+    fn append_event(
+        &self,
+        st: &mut State,
+        task: &str,
+        kind: &str,
+        data: Value,
+        message: Option<&str>,
+    ) -> Result<()> {
         st.seq += 1;
         let event = Event {
             seq: st.seq,
@@ -614,13 +649,6 @@ impl Daemon {
                             };
                         }
                     } else {
-                        // A turn the agent started by itself that its adapter did not report.
-                        if !entry.in_turn {
-                            entry.in_turn = true;
-                            entry.turn_started_ms = event.ts;
-                            entry.tool_calls = 0;
-                            entry.turn_failed = false;
-                        }
                         let call = match (field("name"), field("detail")) {
                             (name, "") => name.to_string(),
                             (name, detail) => format!("{name}: {detail}"),
@@ -1219,7 +1247,7 @@ impl Daemon {
                 delivered: 0,
                 changed_files: Vec::new(),
                 questions: Vec::new(),
-                pending_inputs: vec![s.task.clone()],
+                pending_inputs: vec![Message::Plain(s.task.clone())],
                 pending_mail: Vec::new(),
                 stalled: false,
                 detached: false,
@@ -1241,7 +1269,7 @@ impl Daemon {
                 actor: None,
                 releasing: false,
                 env: Some(env),
-                pending: vec![s.task.clone()],
+                pending: vec![Message::Plain(s.task.clone())],
                 mail: Vec::new(),
                 deliverable: Vec::new(),
                 approval_events: HashMap::new(),
@@ -1494,7 +1522,12 @@ impl Daemon {
     ) -> Result<&'static str> {
         let (reply, receive) = oneshot::channel();
         let mut input = task::Input {
-            text: message,
+            message: Message::Sent {
+                from: caller.to_owned(),
+                body: answer.map_or(0, |(_, text)| message.len() - text.len()),
+                answer: answer.map(|(id, _)| id.to_owned()),
+                text: message,
+            },
             reply,
         };
         let handed = 'handoff: {
@@ -1579,7 +1612,7 @@ impl Daemon {
                 task.status = Status::Queued;
             }
             // Claim the answer and persist accepted input in the same snapshot.
-            task.pending_inputs.push(input.text.clone());
+            task.pending_inputs.push(input.message.clone());
             task.updated_ms = store::now_ms();
             self.store.save(&task)?;
             if entry.actor.is_none() || (entry.releasing && entry.task.status.is_stopped()) {
@@ -1600,7 +1633,7 @@ impl Daemon {
                     }
                 }
             }
-            entry.pending.push(input.text);
+            entry.pending.push(input.message);
             false
         };
         if handed {
@@ -1697,7 +1730,7 @@ impl Daemon {
         let how = self
             .input_with_answer(caller, &task, message, None, env, Some((qid, &answer)))
             .await?;
-        self.try_emit(&task, "answered", json!({"id": qid}))?;
+        self.try_emit(&task, "answered", json!({"id": qid, "from": caller}))?;
         self.input_receipt(
             caller,
             &task,
@@ -1763,8 +1796,13 @@ impl Daemon {
             .map(|e| e.task.parent.clone())
             .unwrap_or_default();
         let to = self.find(&parent, to)?;
-        let message =
-            format!("[axiopera] Note from sibling task {me} (not an instruction):\n{text}");
+        let header = format!("[axiopera] Note from sibling task {me} (not an instruction):\n");
+        let message = Message::Sent {
+            from: caller.to_owned(),
+            body: header.len(),
+            text: header + &text,
+            answer: None,
+        };
         let how = {
             let mut st = self.lock();
             let Some(entry) = st.tasks.get_mut(&to) else {

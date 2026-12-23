@@ -344,7 +344,7 @@ async fn tier_changes_reject_busy_and_closed_tasks_without_accepting_input() {
             !f.d.lock().tasks["test"]
                 .pending
                 .iter()
-                .any(|m| m == "new input")
+                .any(|m| m.text() == "new input")
         );
         assert!(rx.try_recv().is_err());
     }
@@ -455,7 +455,7 @@ async fn send_without_a_tier_change_still_steers_a_running_turn() {
             let Some(Cmd::Input(input)) = rx.recv().await else {
                 panic!("expected input")
             };
-            assert_eq!(input.text, "continue");
+            assert_eq!(input.message.text(), "continue");
             input.reply.send("sent to its running turn").unwrap();
         };
         let send =
@@ -705,7 +705,11 @@ async fn question_receipts_match_the_task_answer_route() {
         )
         .await
         .unwrap();
-        assert!(f.d.lock().tasks["test"].pending[0].contains(&format!("Answer to question {qid}")));
+        assert!(
+            f.d.lock().tasks["test"].pending[0]
+                .text()
+                .contains(&format!("Answer to question {qid}"))
+        );
         output.clear();
         f.d.answers(caller, &mut Out::new(&mut output))
             .await
@@ -1234,10 +1238,15 @@ fn what_an_agent_says_is_logged_on_one_line() {
         "said",
         json!({"text": "Running the tests.\nThen the docs."}),
     );
+    // A late native start does not open a second turn.
+    f.d.ensure_turn(&mut f.d.lock(), "test").unwrap();
     let events = f.d.store.events("test");
     assert!(f.d.lock().tasks["test"].deliverable.is_empty());
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].kind, "turn_started");
+    assert_eq!(events[0].data["turn"], 1);
     assert_eq!(
-        render::event_line(&events[0], Agent::Codex),
+        render::event_line(&events[1], Agent::Codex),
         "[test codex] says: Running the tests. ↵ Then the docs."
     );
 }
@@ -2491,8 +2500,8 @@ async fn answers_and_their_input_are_committed_together() {
     let task = &st.tasks["test"].task;
     assert_eq!(task.pending_inputs.len(), 1);
     assert_eq!(
-        task.questions[0].answer.as_ref(),
-        task.pending_inputs.first()
+        task.questions[0].answer.as_deref(),
+        task.pending_inputs.first().map(Message::text)
     );
 }
 
