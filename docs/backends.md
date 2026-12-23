@@ -94,7 +94,7 @@ CodeBuddy 通过 `initialize` 取 `currentModelId` 与模型列表，再通过 `
 
 Pi 和 OpenCode 的模型 ID 都使用 `provider/model`。Pi 从 RPC 读取模型和思考档位，在托管进程中等待支持动态发现的 provider 刷新目录，最终选择取自 `get_state`。`models.json` 读取失败、JSON 语法有误或字段不符合 schema 时，模型查询和任务日志显示错误类别，其他可用模型仍可派发。RPC 启动失败时，错误会从标准错误中提取可识别的模型选择诊断。OpenCode 拒绝已禁用的模型时会给出完整 ID。
 
-OpenCode 2.4 系列冷启动时可能先列出内置模型，Axiopera 等待项目插件清单发布，再选取主 agent 和模型。显式模型暂缺时会限时复查。新会话依次考虑主 agent 指定的模型、项目模型、TUI 最近使用的模型和目录中的可用模型。所选模型的 variant 优先取 TUI 为它保存的值，再取主 agent 或项目为该模型指定的值。显式 `--effort` 优先，`--effort default` 可清除本次派发的 variant。OpenCode 在建会话时保存模型与 variant，续接使用该会话的选择。[默认值的实测对照](verification.md#pi-与-opencode-的模型和任务显示)
+OpenCode 2.4 系列冷启动时可能先列出内置模型，Axiopera 等待项目插件清单发布，再选取主 agent 和模型。显式模型暂缺时会限时复查。新会话依次考虑主 agent 指定的模型、项目模型、TUI 最近使用的模型和目录中的可用模型。所选模型的 variant 优先取 TUI 为它保存的值，再取主 agent 或项目为该模型指定的值。显式 `--effort` 优先，`--effort default` 可清除本次派发的 variant。新建会话时保存模型与 variant，续接时沿用。旧会话未保存模型时，由 OpenCode 选择，可能随项目默认值变化。[默认值的实测对照](verification.md#pi-与-opencode-的模型和任务显示)
 
 AGY 1.5.11 的 `agy acp` 新会话和交互终端可能使用不同的默认模型与强度。新任务只取终端设置 `~/.gemini/antigravity-cli/settings.json` 的 `model` 字段，在当前 ACP 返回的 `availableModels` 中匹配标签或 ID，通过 `session/set_model` 选中包含强度的组合。终端偏好缺失、匹配不到唯一选项或被 ACP 拒绝时，派发和查询均沿用 ACP 默认值，显式指定的模型和强度仍按请求设置。`axiopera models agy` 先记录默认值，再在同一个临时会话中逐个选择模型，读取各自的 `thought_level` 菜单。查询结束后关闭会话，全程不发送提示词。AGY 跨进程续接时可能恢复成 ACP 的默认值，适配器会重新应用任务记录中上次实际使用的模型和强度。
 
