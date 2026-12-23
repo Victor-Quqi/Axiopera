@@ -1,8 +1,7 @@
 //! Pi's JSONL RPC. Each native process owns a single writable session.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -67,29 +66,7 @@ pub struct Pi {
     client: Client,
     state: Arc<Mutex<State>>,
     events: Events,
-    _extension: CatalogExtension,
-}
-
-struct CatalogExtension(PathBuf);
-
-impl CatalogExtension {
-    fn create() -> Result<Self> {
-        let path = std::env::temp_dir().join(format!("axiopera-pi-{}.ts", uuid::Uuid::new_v4()));
-        let mut options = std::fs::OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&path)?;
-        let ext = Self(path);
-        file.write_all(include_bytes!("pi-catalog.ts"))?;
-        Ok(ext)
-    }
-}
-
-impl Drop for CatalogExtension {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+    _extension: super::TempFile,
 }
 
 impl Pi {
@@ -171,7 +148,7 @@ impl Pi {
         mut options: Value,
     ) -> Result<(Self, Value)> {
         loop {
-            let extension = CatalogExtension::create()?;
+            let extension = super::TempFile::create("pi", "ts", include_bytes!("pi-catalog.ts"))?;
             let mut args = args.to_vec();
             args.extend([
                 "--extension".into(),
@@ -235,7 +212,7 @@ impl Pi {
         }
     }
 
-    fn read(proc: Proc, stdout: ChildStdout, events: Events, extension: CatalogExtension) -> Self {
+    fn read(proc: Proc, stdout: ChildStdout, events: Events, extension: super::TempFile) -> Self {
         let state = Arc::<Mutex<State>>::default();
         let client = Client {
             writer: proc.stdin.clone(),

@@ -8,7 +8,7 @@ mod codex;
 pub mod codex_remote;
 mod grok;
 mod opencode;
-pub use opencode::SessionTakenOver;
+
 pub mod models;
 pub(crate) mod pi;
 mod rpc;
@@ -476,7 +476,45 @@ impl Backend {
     }
 }
 
+#[derive(Debug)]
+pub struct SessionTakenOver;
+
+impl std::fmt::Display for SessionTakenOver {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Native session changed outside Axiopera")
+    }
+}
+
+impl std::error::Error for SessionTakenOver {}
+
 // ---- process plumbing ----
+
+/// Keep per-process extensions and overlays out of the user's workspace and profile.
+struct TempFile(PathBuf);
+
+impl TempFile {
+    fn create(agent: &str, suffix: &str, bytes: &[u8]) -> Result<Self> {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!(
+            "axiopera-{agent}-{}.{suffix}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path)?;
+        let temp = Self(path);
+        file.write_all(bytes)?;
+        Ok(temp)
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Trace(Option<Arc<Mutex<TraceFile>>>);

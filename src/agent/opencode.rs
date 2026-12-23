@@ -13,19 +13,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::models::{Catalog, Model};
-use super::{AgentEvent, Approval, Decision, Events, Proc, StartSpec, Steer};
+use super::{AgentEvent, Approval, Decision, Events, Proc, SessionTakenOver, StartSpec, Steer};
 use crate::{identity, ipc::Tier, paths};
-
-#[derive(Debug)]
-pub struct SessionTakenOver;
-
-impl std::fmt::Display for SessionTakenOver {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.write_str("OpenCode session changed outside Axiopera")
-    }
-}
-
-impl std::error::Error for SessionTakenOver {}
 
 const PROJECT_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
