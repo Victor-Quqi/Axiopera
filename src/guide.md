@@ -1,4 +1,4 @@
-axiopera: run other coding agents (claude, codebuddy, codex, grok, agy, pi, opencode) as your sub-agents.
+axiopera: run other coding agents (claude, codebuddy, codex, grok, agy, pi, dsh, opencode) as your sub-agents.
 
 Use axiopera for a different agent or model, or for work that must continue after your
 session ends.
@@ -9,15 +9,15 @@ session ends.
 @user `ssh host axiopera --caller "claude:$CLAUDE_CODE_SESSION_ID" inbox`. Claude Code, Codex and
 @user Grok keep the ID in CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID and GROK_SESSION_ID. AGY uses
 @user ANTIGRAVITY_CONVERSATION_ID, Pi uses PI_SESSION_ID and OpenCode v2 uses OPENCODE_SESSION_ID.
-@user CodeBuddy uses CODEBUDDY_SESSION_ID.
+@user CodeBuddy uses CODEBUDDY_SESSION_ID and DSH uses DSH_SESSION_ID.
 @user An agent without a session ID generates a random ID once and keeps using it.
 
 Dispatch
   axiopera spawn codex "Fix the failing test in tests/parser.rs."
   axiopera spawn claude --tier read --name review -f task.md
-  Pi and OpenCode require --tier read or --tier full.
+  Pi, DSH and OpenCode require --tier read or --tier full.
   Tiers: read (read-only; requests needing approval are refused;
-              MCP: read-only tools only, none on CodeBuddy or Grok, Axiopera directory listing and communication tools on AGY and OpenCode; Grok shell: plain axiopera commands only),
+              MCP: read-only tools only, none on CodeBuddy or Grok, Axiopera workspace queries and communication on AGY, DSH and OpenCode; Grok shell: plain axiopera commands only),
          work (default: the agent's own auto mode), full (the broadest access the backend offers).
   Options: --model, --effort, --name (use it instead of the ID), --cwd, --timeout 30m.
   Tasks share your working directory unless --cwd selects another; axiopera creates no copy.
@@ -65,7 +65,7 @@ Answer questions
 Use `send <task> -f msg.md` or `reply <question> -f answer.md`; use `-` to read stdin.
 
 Sub-agents can talk to each other: give them each other's task IDs and tell them to run
-`axiopera tell <task> "..."` (Codex, AGY and OpenCode have an MCP tool for this).
+`axiopera tell <task> "..."` (Codex, AGY, DSH and OpenCode have an MCP tool for this).
 Pi read tasks use the `tell` tool. You get a copy of every note.
 
 Inspect and stop

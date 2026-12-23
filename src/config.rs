@@ -26,6 +26,7 @@ pub struct Agents {
     pub grok: AgentConfig,
     pub agy: AgentConfig,
     pub pi: AgentConfig,
+    pub dsh: AgentConfig,
     pub opencode: AgentConfig,
 }
 
@@ -47,6 +48,7 @@ impl Agents {
             Agent::Grok => &self.grok,
             Agent::Agy => &self.agy,
             Agent::Pi => &self.pi,
+            Agent::Dsh => &self.dsh,
             Agent::Opencode => &self.opencode,
         }
     }

@@ -918,7 +918,7 @@ impl Daemon {
                         agent,
                         &cwd,
                         &env.env.unwrap_or_default(),
-                        Duration::from_secs(20),
+                        Duration::from_secs(if agent == Agent::Dsh { 45 } else { 20 }),
                     )
                     .await?;
                 let (text, filtered) =
@@ -1517,8 +1517,8 @@ impl Daemon {
                     format!("{id} was taken over outside axiopera"),
                 );
             }
+            check_tier(entry.task.agent, tier.unwrap_or(entry.task.tier))?;
             if let Some(tier) = tier.filter(|tier| *tier != entry.task.tier) {
-                check_tier(entry.task.agent, tier)?;
                 if identity::task_of(caller).is_some() && entry.task.parent != caller {
                     return refuse(ErrorCode::Invalid, format!("{id} is not your sub-task"));
                 }
@@ -1849,6 +1849,7 @@ impl Daemon {
                     format!("{id} has no native session yet"),
                 );
             };
+            let web_session = (entry.task.agent == Agent::Dsh).then(|| session.clone());
             let resume = match entry.task.agent {
                 Agent::Claude => format!("claude --resume {session}"),
                 Agent::Codebuddy => format!("codebuddy --resume {session}"),
@@ -1860,6 +1861,7 @@ impl Daemon {
                     entry.task.session_file.as_ref().map(|f| f.path.as_path()),
                     entry.task.pi_profile.as_ref(),
                 ),
+                Agent::Dsh => "dsh --profile web".to_owned(),
                 Agent::Opencode => format!("opencode --session {session}"),
             };
             let mut task = entry.task.clone();
@@ -1869,19 +1871,28 @@ impl Daemon {
             entry.task = task;
             entry.pending.clear();
             entry.mail.clear();
-            (entry.task.cwd.clone(), resume)
+            (entry.task.cwd.clone(), resume, web_session)
         };
         self.try_emit(
             &id,
             "detached",
             json!({"reason": "handed over with axiopera detach"}),
         )?;
-        let (cwd, resume) = task;
-        out.text(
-            format!("{id} detached; the user can continue it in the native CLI:\n  cd \"{}\"\n  {resume}", cwd.display()),
-            json!({"task": id, "cwd": cwd, "command": resume}),
-        )
-        .await?;
+        let (cwd, resume, web_session) = task;
+        let mut data = json!({"task": id, "cwd": cwd, "command": resume});
+        let text = if let Some(session) = web_session {
+            data["session"] = json!(session);
+            format!(
+                "{id} detached. Open session {session} in DSH Web.\n  cd \"{}\"\n  {resume}",
+                cwd.display()
+            )
+        } else {
+            format!(
+                "{id} detached; the user can continue it in the native CLI:\n  cd \"{}\"\n  {resume}",
+                cwd.display()
+            )
+        };
+        out.text(text, data).await?;
         Ok(ipc::exit::OK)
     }
 
@@ -3067,6 +3078,10 @@ impl Daemon {
 
 fn check_tier(agent: Agent, tier: ipc::Tier) -> Result<()> {
     match (agent, tier) {
+        (Agent::Dsh, ipc::Tier::Work) => refuse(
+            ErrorCode::Invalid,
+            "DSH supports --tier read and --tier full",
+        ),
         (Agent::Pi, ipc::Tier::Work) => refuse(
             ErrorCode::Invalid,
             "Pi supports --tier read and --tier full",

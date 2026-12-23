@@ -4,7 +4,7 @@
 
 **Lighter, more efficient, easier agent collaboration with minimal setup changes.**
 
-Axiopera connects Claude Code, CodeBuddy CLI, Codex, Grok Build, Antigravity CLI, Pi, and OpenCode v2.
+Axiopera connects Claude Code, CodeBuddy CLI, Codex, Grok Build, Antigravity CLI, Pi, DeepSeek Harness (DSH), and OpenCode v2.
 
 In Claude Code, ask:
 

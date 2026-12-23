@@ -4,7 +4,7 @@
 
 **更轻量、更高效、更易用，低侵入性的 agent 协作工具**
 
-Axiopera 支持 Claude Code、CodeBuddy CLI、Codex、Grok Build、Antigravity CLI、Pi 和 OpenCode v2 互相派发任务。
+Axiopera 支持 Claude Code、CodeBuddy CLI、Codex、Grok Build、Antigravity CLI、Pi、DeepSeek Harness（DSH）和 OpenCode v2 互相派发任务。
 
 你可以在 Claude Code 中说：
 

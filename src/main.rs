@@ -66,7 +66,7 @@ enum Command {
         task: Vec<String>,
         #[arg(short = 'f', long = "file")]
         file: Option<PathBuf>,
-        /// Pi and OpenCode v2 require read or full.
+        /// Pi, DSH and OpenCode v2 require read or full.
         #[arg(long, value_enum, default_value = "work")]
         tier: Tier,
         /// Model name, passed to the agent as is.
@@ -675,6 +675,7 @@ mod tests {
             ("grok", skill::Host::Grok),
             ("agy", skill::Host::Agy),
             ("pi", skill::Host::Pi),
+            ("dsh", skill::Host::Dsh),
             ("opencode", skill::Host::Opencode),
             ("all", skill::Host::All),
         ] {

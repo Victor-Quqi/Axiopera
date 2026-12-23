@@ -6,6 +6,7 @@ mod claude;
 mod codebuddy;
 mod codex;
 pub mod codex_remote;
+mod dsh;
 mod grok;
 mod opencode;
 
@@ -280,7 +281,10 @@ fn content_text(content: &Value) -> String {
 
 /// Instructions every sub-agent gets on top of its own system prompt.
 fn protocol_text(spec: &StartSpec) -> String {
-    let ask = if matches!(spec.agent, Agent::Codex | Agent::Agy | Agent::Opencode) {
+    let ask = if matches!(
+        spec.agent,
+        Agent::Codex | Agent::Agy | Agent::Opencode | Agent::Dsh
+    ) {
         "call the `ask` tool of the axiopera MCP server"
     } else if spec.agent == Agent::Pi && spec.tier == Tier::Read {
         "call the ask tool"
@@ -352,6 +356,7 @@ pub enum Backend {
     Grok(grok::Grok),
     Agy(agy::Agy),
     Pi(pi::Pi),
+    Dsh(dsh::Dsh),
     Opencode(opencode::OpenCode),
 }
 
@@ -367,6 +372,7 @@ impl Backend {
             Agent::Agy => Backend::Agy(agy::Agy::start(spec, exe, events).await?),
             Agent::Grok => Backend::Grok(grok::Grok::start(spec, exe, events).await?),
             Agent::Pi => Backend::Pi(pi::Pi::start(spec, exe, events).await?),
+            Agent::Dsh => Backend::Dsh(dsh::Dsh::start(spec, exe, events).await?),
             Agent::Opencode => {
                 Backend::Opencode(opencode::OpenCode::start(spec, exe, events).await?)
             }
@@ -381,6 +387,7 @@ impl Backend {
             Backend::Agy(a) => a.turn(text).await,
             Backend::Grok(a) => a.turn(text).await,
             Backend::Pi(a) => a.turn(text).await,
+            Backend::Dsh(a) => a.turn(text).await,
             Backend::Opencode(a) => a.turn(text).await,
         }
     }
@@ -393,6 +400,7 @@ impl Backend {
             Backend::Agy(a) => a.steer(text, id).await,
             Backend::Grok(a) => a.steer(text).await,
             Backend::Pi(a) => a.steer(text, id).await,
+            Backend::Dsh(a) => a.steer(text, id).await,
             Backend::Opencode(a) => a.steer(text, id).await,
         }
     }
@@ -405,6 +413,7 @@ impl Backend {
             Backend::Agy(a) => a.interrupt().await,
             Backend::Grok(a) => a.interrupt().await,
             Backend::Pi(a) => a.interrupt().await,
+            Backend::Dsh(a) => a.interrupt().await,
             Backend::Opencode(a) => a.interrupt().await,
         }
     }
@@ -418,6 +427,7 @@ impl Backend {
             Backend::Agy(a) => a.busy(),
             Backend::Grok(a) => a.busy(),
             Backend::Pi(a) => a.busy(),
+            Backend::Dsh(a) => a.busy(),
             Backend::Opencode(a) => a.busy(),
         }
     }
@@ -431,6 +441,7 @@ impl Backend {
             Backend::Agy(a) => a.in_turn(),
             Backend::Grok(a) => a.in_turn(),
             Backend::Pi(a) => a.in_turn(),
+            Backend::Dsh(a) => a.busy(),
             Backend::Opencode(a) => a.in_turn(),
         }
     }
@@ -444,6 +455,7 @@ impl Backend {
             Backend::Agy(a) => a.has_background(),
             Backend::Grok(a) => a.has_background(),
             Backend::Pi(a) => a.has_background(),
+            Backend::Dsh(_) => false,
             Backend::Opencode(a) => a.has_background(),
         }
     }
@@ -456,6 +468,7 @@ impl Backend {
             Backend::Agy(a) => &mut a.proc,
             Backend::Grok(a) => &mut a.proc,
             Backend::Pi(a) => &mut a.proc,
+            Backend::Dsh(a) => &mut a.proc,
             Backend::Opencode(a) => &mut a.proc,
         }
     }
@@ -474,6 +487,10 @@ impl Backend {
     }
 
     pub fn stderr_tail(&mut self) -> String {
+        // DSH diagnostics can contain the private Web connection URL.
+        if matches!(self, Backend::Dsh(_)) {
+            return String::new();
+        }
         self.proc().stderr_tail()
     }
 }
@@ -696,6 +713,7 @@ pub fn resolve_exe(
         Agent::Grok => "grok",
         Agent::Agy => "agy",
         Agent::Pi => "pi",
+        Agent::Dsh => "dsh",
         Agent::Opencode => "opencode",
     };
     if agent == Agent::Grok {
@@ -756,6 +774,7 @@ fn npm_native(dir: &Path, agent: Agent) -> Option<PathBuf> {
         )),
         Agent::Codebuddy => modules.join("@tencent-ai/codebuddy-code/bin/codebuddy"),
         Agent::Pi => modules.join("@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
+        Agent::Dsh => modules.join("@deepseek-ai/dsh/lib/bin.js"),
         Agent::Opencode => return opencode::npm_executable(&modules, arch),
         Agent::Grok | Agent::Agy => return None,
     };

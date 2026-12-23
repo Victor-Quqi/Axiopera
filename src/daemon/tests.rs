@@ -113,15 +113,43 @@ pub(super) async fn assert_reaped(dir: &Path) {
 }
 
 #[test]
-fn pi_and_opencode_reject_unsupported_dispatch_tiers() {
+fn dispatch_accepts_only_supported_tiers() {
     use ipc::Tier::*;
-    for (agent, allowed) in [
-        (Agent::Pi, &[Read, Full][..]),
-        (Agent::Opencode, &[Read, Full][..]),
+    for agent in [Agent::Dsh, Agent::Pi, Agent::Opencode] {
+        assert!(check_tier(agent, Read).is_ok());
+        assert!(check_tier(agent, Full).is_ok());
+        assert!(check_tier(agent, Work).is_err());
+    }
+}
+
+#[tokio::test]
+async fn dsh_rejects_work_before_accepting_input_even_on_resume() {
+    use ipc::Tier::*;
+    for (saved, requested) in [
+        (Read, Some(Work)),
+        (Full, Some(Work)),
+        (Work, None),
+        (Work, Some(Work)),
     ] {
-        for tier in [Read, Work, Full] {
-            assert_eq!(check_tier(agent, tier).is_ok(), allowed.contains(&tier));
-        }
+        let f = fixture();
+        f.d.lock().stopping = true;
+        f.d.update("test", |task| {
+            task.agent = Agent::Dsh;
+            task.tier = saved;
+            task.session = Some("dsh-session".into());
+        });
+        let err =
+            f.d.input("codex:host", "test", "resume".into(), requested, None)
+                .await
+                .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("DSH supports --tier read and --tier full")
+        );
+        let st = f.d.lock();
+        let entry = &st.tasks["test"];
+        assert_eq!(entry.task.tier, saved);
+        assert!(entry.task.pending_inputs.is_empty() && entry.pending.is_empty());
     }
 }
 
@@ -512,6 +540,7 @@ async fn native_child_inboxes_are_separate_and_the_task_session_keeps_its_identi
         (Agent::Grok, "grok"),
         (Agent::Agy, "agy"),
         (Agent::Pi, "pi"),
+        (Agent::Dsh, "dsh"),
         (Agent::Opencode, "opencode"),
     ] {
         let native = format!("task:test/{host}:native");
