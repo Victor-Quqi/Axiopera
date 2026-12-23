@@ -13,6 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 CODEX_PLUGIN = ROOT / "plugins" / "axiopera" / ".codex-plugin" / "plugin.json"
+DSH_PLUGIN = ROOT / "plugins" / "dsh" / "package.json"
 SKILLS = "plugins/axiopera/skills"
 HISTORY = ROOT / "src" / "skill-history.txt"
 
@@ -66,7 +67,7 @@ def release_files(release):
         if count != 1:
             raise SystemExit(f"Could not identify a single axiopera version in {path.name}")
         files[path] = text
-    for path in (CODEX_PLUGIN, ROOT / "package.json"):
+    for path in (CODEX_PLUGIN, DSH_PLUGIN, ROOT / "package.json"):
         text, count = re.subn(r'(?m)^  "version": "[^"]+"', f'  "version": "{release}"',
                               path.read_text(encoding="utf-8"))
         if count != 1 or json.loads(text).get("version") != release:

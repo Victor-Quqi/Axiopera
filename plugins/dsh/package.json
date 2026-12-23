@@ -1,0 +1,20 @@
+{
+  "name": "dsh-axiopera",
+  "version": "0.5.6",
+  "type": "module",
+  "main": "index.js",
+  "files": ["index.js", "cordis.patch.yml"],
+  "engines": {
+    "dsh": ">=0.3.0-rc.4 <0.4.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.4 <0.4.0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.4 <0.4.0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.4 <0.4.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

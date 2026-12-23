@@ -1406,6 +1406,9 @@ impl Daemon {
                     "When you need a task update to continue, run `axiopera wait` in the foreground."
                 }
             }
+            Some("dsh") => {
+                "If axiopera_inbox is available, use it when notified. Otherwise run `axiopera wait` with run_in_background and collect updates with `axiopera inbox`."
+            }
             Some("opencode") => {
                 "If your shell supports it, keep one `axiopera wait` running with `background: true` while tasks are active. Otherwise, run it when you need a task update to continue."
             }
@@ -1430,7 +1433,7 @@ impl Daemon {
         out: &mut Out<'_, W>,
     ) -> Result<i32> {
         let host = self.caller_host(caller);
-        let parent = if matches!(host, Some("pi" | "opencode")) {
+        let parent = if matches!(host, Some("pi" | "opencode" | "dsh")) {
             self.lock()
                 .tasks
                 .get(id)

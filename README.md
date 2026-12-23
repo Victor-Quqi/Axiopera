@@ -40,7 +40,7 @@ axiopera skill install all
 
 Start a new session to use `axiopera-multi-harness-delegation`. To install for just one agent, replace `all` with `claude`, `codebuddy`, `codex`, `grok`, `agy` (Antigravity CLI), `pi`, or `opencode`.
 
-**These sub-task notifications require a plugin**
+**These sub-task notifications require a plugin or extension**
 
 <details>
 <summary>Mid-turn updates in Codex desktop and VS Code</summary>
@@ -57,6 +57,19 @@ codex plugin add axiopera@axiopera
 ```
 
 [Managing and removing the plugin](docs/usage.md#skill-与-codex-插件)
+
+</details>
+
+<details>
+<summary>Wake DSH Web when a task finishes</summary>
+
+To receive task notifications in DSH Web, run this from the Axiopera repository root.
+
+```sh
+dsh plugin --profile web add ./plugins/dsh
+```
+
+Delegating to DSH with `--tier read` or `--tier full` works without this plugin.
 
 </details>
 

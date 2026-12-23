@@ -17,7 +17,7 @@ class ReleaseTest(unittest.TestCase):
             root = Path(tmp)
             source = Path(__file__).resolve().parent.parent
             for name in ("scripts/release.py", "Cargo.toml", "Cargo.lock", "package.json",
-                         "plugins/axiopera/.codex-plugin/plugin.json"):
+                         "plugins/axiopera/.codex-plugin/plugin.json", "plugins/dsh/package.json"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source / name, path)
@@ -55,7 +55,8 @@ class ReleaseTest(unittest.TestCase):
             run("prepare", "0.2.0")
             lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
             self.assertEqual([p["version"] for p in lock["package"] if p["name"] == "axiopera"], ["0.2.0"])
-            for path in (root / "package.json", root / "plugins/axiopera/.codex-plugin/plugin.json"):
+            for path in (root / "package.json", root / "plugins/axiopera/.codex-plugin/plugin.json",
+                         root / "plugins/dsh/package.json"):
                 self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["version"], "0.2.0")
             expected = [hashlib.sha256(c.encode() + b"\n").hexdigest() for c in "fedcb"]
             self.assertEqual(history.read_text().splitlines(), expected)

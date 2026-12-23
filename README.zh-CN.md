@@ -40,7 +40,7 @@ axiopera skill install all
 
 装好后新开会话即可使用 `axiopera-multi-harness-delegation`。只给某个 agent 安装时，把 `all` 换成 `claude`、`codebuddy`、`codex`、`grok`、`agy`（Antigravity CLI）、`pi` 或 `opencode`。
 
-**以下两种子任务提醒需要插件**
+**以下子任务提醒需要插件或扩展**
 
 <details>
 <summary>Codex 桌面端 / VS Code 的轮中提醒</summary>
@@ -57,6 +57,19 @@ codex plugin add axiopera@axiopera
 ```
 
 [插件管理与卸载](docs/usage.md#skill-与-codex-插件)
+
+</details>
+
+<details>
+<summary>唤醒空闲的 DSH Web 会话</summary>
+
+要在 DSH Web 中接收子任务提醒，在 Axiopera 仓库根目录运行以下命令。
+
+```sh
+dsh plugin --profile web add ./plugins/dsh
+```
+
+派发给 DSH 时指定 `--tier read` 或 `--tier full`，无需安装此插件。
 
 </details>
 

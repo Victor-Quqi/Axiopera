@@ -182,7 +182,9 @@ spawned、turn_started、steered、input_read、tool、tool_updated、said、fil
    - 无关会话保持安静。Codex hook 在 daemon 未启动时直接返回。Pi 扩展只在发现运行中的 daemon 后建立监听。hook 的开销见[使用文档](usage.md#skill-与-codex-插件)。
    - 默认卸载不留痕。后端机制必然留下的痕迹逐项记录位置和含义，并由清理命令移除。
 
-`spawn` 回执告诉宿主怎样收到子任务的更新。Pi 和 OpenCode 的 `send`、`reply` 回执也说明如何等到更新，操作其他会话的任务时注明收件方。需要取件时，Pi 扩展提醒或 `wait` 输出给出 `inbox` 命令。
+`spawn` 回执告诉宿主怎样收到子任务的更新。Pi、DSH 和 OpenCode 的 `send`、`reply` 回执也说明如何等到更新，操作其他会话的任务时注明收件方。需要取件时，Pi 扩展提醒或 `wait` 输出给出 `inbox` 命令。
+
+DSH 插件按会话监听 `watch --if-running`，将新事件的提醒作为 `steer` 送给所属 agent。`axiopera_inbox` 使用相同的 `dsh:<session>` 身份收件。托管 DSH 任务禁用此插件。
 
 Pi 扩展在独立 TUI 中观察 daemon 的启动记录，再以当前会话运行 `watch --if-running`。每次加载扩展或切换会话时生成一个标记，随 Pi 工具调用和监听连接传给 daemon。daemon 按调用方和标记匹配在线监听。首次派发先启动子任务，带有本会话标记的请求最多等 3 秒确认监听。监听断开后登记随即失效。
 

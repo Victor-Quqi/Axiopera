@@ -44,6 +44,9 @@ Get results
 @grok For each line it prints, run `axiopera inbox`.
 @agy Run `axiopera wait` as a background command. When it finishes, run `axiopera inbox`.
 @agy Start another wait while sub-tasks are running. Shell access to the daemon may need approval.
+@dsh If you have the `axiopera_inbox` tool, call it when notified. Otherwise run `axiopera wait`
+@dsh with run_in_background and collect updates with `axiopera inbox`. If the sandbox blocks
+@dsh daemon access, request permission for that command.
   Exit codes: 0 success, 1 command error, 3 nothing new yet (or wait timed out),
   4 nothing new and nothing running.
 

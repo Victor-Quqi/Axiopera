@@ -100,7 +100,7 @@ daemon 启动时读取配置。修改后运行 `axiopera daemon stop`，下一�
 
 ## Skill 与 Codex 插件
 
-skill 让 agent 在会话中首次使用 Axiopera 时运行 `axiopera guide --host <宿主>`。guide 保留通用操作，`--host` 筛选宿主专属说明。Pi 和 OpenCode 在派发或续接任务后从回执得知怎样收到更新。
+skill 让 agent 在会话中首次使用 Axiopera 时运行 `axiopera guide --host <宿主>`。guide 保留通用操作，`--host` 筛选宿主专属说明。Pi、DSH 和 OpenCode 在派发或续接任务后从回执得知怎样收到更新。
 
 运行 `axiopera skill install <宿主>`，将程序内置的 [`SKILL.md`](../plugins/axiopera/skills/axiopera-multi-harness-delegation/SKILL.md) 离线写入下表根目录下的 `axiopera-multi-harness-delegation/`，新开会话即可使用。
 
@@ -162,6 +162,14 @@ Pi TUI 可安装扩展，在当前会话收到 Axiopera 子任务的提醒。安
 ## DSH Web
 
 派发前在 DSH Web 的 `web` profile 中配置好模型。用 `axiopera models dsh` 查看目录，用 `axiopera spawn dsh --tier read "任务"` 派发只读任务。需要写入或运行 shell 时指定 `--tier full`。接管时在 DSH Web 中打开 `detach` 给出的会话。
+
+要让 DSH Web 收到它派出的子任务提醒，在 Axiopera 仓库根目录安装可选插件，重启 DSH Web。
+
+```sh
+dsh plugin --profile web add ./plugins/dsh
+```
+
+插件在宿主工作时插入提醒，空闲时唤醒会话。用 `axiopera_inbox` 取回结果、问题和审批请求。未装插件时，在后台运行 `axiopera wait`，完成后运行 `axiopera inbox`。如果沙箱拦截对 daemon 的访问，需批准对应的命令在沙箱外执行。
 
 ## 更新
 

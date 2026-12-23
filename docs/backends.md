@@ -179,6 +179,8 @@ CodeBuddy、Codex、Grok、AGY 和 OpenCode 的原生子会话，以及 Pi 自�
 | Codex TUI，共享 daemon 0.151.0 及以上 | 自动开启一轮 | 送入当前轮 | 工具输出直推 |
 | Codex 桌面端、VS Code 扩展 | 约 10 秒内开启一轮 | 默认等本轮结束；启用[插件](usage.md#skill-与-codex-插件) hook 后，下一次工具调用后提醒 | 门铃，插件 hook |
 | 其他 Codex 会话 | 不唤醒 | 不送达 | 轮询 `wait`，再 `inbox` |
+| DSH Web，已装[宿主插件](usage.md#dsh-web) | 自动开启一轮 | 送入当前轮 | `axiopera_inbox` 收件 |
+| DSH Web，未装插件 | 后台 `wait` 完成后唤醒 | 后台作业通知 | shell 需要能连接 daemon |
 | Pi TUI，扩展已连上当前 daemon | 自动开启一轮 | 下一次工具返回后送达 | [Pi 扩展](usage.md#pi-扩展)提醒后运行 `inbox` |
 | Pi TUI，未连接通知扩展 | 等下一次输入 | 前台 `wait` 可等到更新 | 需要子任务消息才能继续时运行 `wait`，有消息时按输出提示运行 `inbox` |
 | OpenCode v2 TUI，shell 支持 `background: true` | 后台 `wait` 完成时自动开启一轮 | shell 完成消息进入会话 | 多项任务共用一条后台 `axiopera wait`，完成通知内会提示 `inbox` |
