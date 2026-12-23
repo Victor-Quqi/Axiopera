@@ -119,7 +119,7 @@ CodeBuddy 用 stream-json 的 `user` 开轮，收到 `system/init` 后登记会�
 
 Pi 用 RPC 的 `prompt` 开轮，运行中追加消息用 `streamingBehavior:"steer"`。取消时清空待投队列并中断执行。原生会话 ID 和 JSONL 路径取自 `get_state`。托管 Pi 根据两款[已验证的 subagent 插件](verification.md#依据)返回的任务 ID 和完成消息跟踪后台工作，保留进程并记录插件唤醒后的下一轮。
 
-Pi 任务冷续接时沿用上次的自定义配置目录，调用方可显式指定新目录。`detach` 通过实际会话文件接管，Pi 1.7 起使用 `--agent-dir` 指向当前配置目录，更早版本使用 `PI_CODING_AGENT_DIR`。
+Pi 任务冷续接时沿用上次的自定义配置目录，调用方可显式指定新目录。`detach` 通过实际会话文件接管。有自定义配置目录时，接管命令使用 `--agent-dir`，要求 Pi 1.7 或更高版本。
 
 DSH 每次执行启动独立的 Web 进程。临时 `--patch` 关闭浏览器启动模块，服务只监听回环地址的随机端口。Axiopera 通过标准输入输出与进程内插件通信。轮中输入用 `steer`，收到对应 `user/message` 才确认已读。最后一个后台作业结束并完成自动唤醒后，Axiopera 才交付最终结果。取消时同时中断模型、停止所属作业、移除本任务尚未消费的原生输入。
 

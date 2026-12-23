@@ -142,7 +142,6 @@ pub struct Task {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct PiProfile {
     pub dir: PathBuf,
-    pub agent_dir_flag: bool,
 }
 
 impl Task {

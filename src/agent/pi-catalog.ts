@@ -1,5 +1,5 @@
 // RPC exposes a catalog snapshot. Wait for live provider extensions before selecting their models.
-import { SettingsManager, getAgentDir, resolveCliModel, VERSION } from "@earendil-works/pi-coding-agent";
+import { SettingsManager, getAgentDir, resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel, Type } from "@earendil-works/pi-ai";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -11,8 +11,7 @@ export default function (pi) {
     const options = JSON.parse(pi.getFlag("axiopera-catalog"));
     try {
       if (!options.catalog && process.env.PI_CODING_AGENT_DIR) {
-        const [major, minor] = VERSION.split(".").map(Number);
-        ctx.ui.setStatus("axiopera-profile", JSON.stringify({ dir: resolve(getAgentDir()), agent_dir_flag: major > 1 || major === 1 && minor >= 7 }));
+        ctx.ui.setStatus("axiopera-profile", JSON.stringify({ dir: resolve(getAgentDir()) }));
       }
       // Parser errors can quote models.json contents, including credentials.
       const issue = /^(Failed to parse models\.json|Invalid models\.json schema|Failed to load models\.json):/.exec(ctx.modelRegistry.getError() ?? "");

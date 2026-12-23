@@ -357,15 +357,7 @@ pub fn resume_command(session: &str, file: Option<&Path>, profile: Option<&PiPro
         return format!("pi {resume}");
     };
     let quoted = quote_path(&profile.dir);
-    if profile.agent_dir_flag {
-        format!("pi --agent-dir {quoted} {resume}")
-    } else if cfg!(windows) {
-        format!(
-            "powershell -NoProfile -Command {{ $env:PI_CODING_AGENT_DIR = {quoted}; pi {resume} }}"
-        )
-    } else {
-        format!("PI_CODING_AGENT_DIR={quoted} pi {resume}")
-    }
+    format!("pi --agent-dir {quoted} {resume}")
 }
 
 fn spawn(
@@ -728,6 +720,27 @@ pub(super) async fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detach_uses_the_saved_directory_and_original_session_file() {
+        let profile: PiProfile = serde_json::from_value(json!({
+            "dir": "new profile", "agent_dir_flag": false
+        }))
+        .unwrap();
+        assert_eq!(
+            resume_command(
+                "id",
+                Some(Path::new("old profile/session.jsonl")),
+                Some(&profile)
+            ),
+            "pi --agent-dir 'new profile' --session 'old profile/session.jsonl'"
+        );
+        assert_eq!(resume_command("id", None, None), "pi --session id");
+        assert_eq!(
+            serde_json::to_value(profile).unwrap(),
+            json!({"dir":"new profile"})
+        );
+    }
 
     #[tokio::test]
     async fn startup_reports_stderr_when_the_requested_model_is_rejected() {
