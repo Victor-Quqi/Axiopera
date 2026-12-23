@@ -52,7 +52,7 @@ enum Mode {
 struct Outcome {
     path: PathBuf,
     changed: bool,
-    warning: Option<String>,
+    warnings: Vec<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -73,7 +73,7 @@ fn sync_into(home: &Path, history: &str) -> Report {
                 if outcome.changed {
                     report.updated.push(outcome.path.display().to_string());
                 }
-                report.warnings.extend(outcome.warning);
+                report.warnings.extend(outcome.warnings);
             }
             Err(error) => report.warnings.push(format!("{error:#}")),
         }
@@ -96,7 +96,7 @@ fn install_into(home: &Path, host: Host, force: bool, json: bool) -> i32 {
             Ok(Outcome {
                 path,
                 changed,
-                warning,
+                warnings,
             }) => {
                 installed = true;
                 if !json {
@@ -106,13 +106,13 @@ fn install_into(home: &Path, host: Host, force: bool, json: bool) -> i32 {
                         "Already installed"
                     };
                     println!("{status}: {}", path.display());
-                    if let Some(message) = &warning {
+                    for message in &warnings {
                         eprintln!("axiopera: {message}");
                     }
                 }
                 let mut row = serde_json::json!({"host": agent, "path": path, "changed": changed});
-                if let Some(message) = warning {
-                    row["warning"] = message.into();
+                if !warnings.is_empty() {
+                    row["warning"] = warnings.join("\n").into();
                 }
                 row
             }
@@ -192,7 +192,7 @@ fn install_at(home: &Path, host: Agent, mode: Mode, history: &str) -> Result<Out
     let root = match host {
         Agent::Claude => ".claude",
         Agent::Codebuddy => ".codebuddy",
-        Agent::Codex => ".agents",
+        Agent::Codex => ".codex",
         Agent::Grok => ".grok",
         Agent::Agy => ".gemini/config",
         Agent::Pi => ".pi/agent",
@@ -212,27 +212,32 @@ fn install_at(home: &Path, host: Agent, mode: Mode, history: &str) -> Result<Out
         bail!("kept unrecognized skill at {}", path.display());
     }
 
-    // Remove the old-name migration in 0.8.0. Even --force only targets the new path.
-    let old_dir = skills.join("axiopera");
-    let old = old_dir.join("SKILL.md");
     let mut result = Outcome {
         path,
         changed: false,
-        warning: None,
+        warnings: Vec::new(),
     };
-    let migrate = match inspect(home, &old, history) {
-        Ok(Existing::Previous) => true,
-        Ok(Existing::Missing) => false,
-        Ok(_) => {
-            result.warning = Some(format!("kept unrecognized skill at {}", old.display()));
-            false
+
+    // Remove the old-name and shared-root migration in 0.8.0.
+    let mut old_dirs = vec![skills.join("axiopera")];
+    if host == Agent::Codex {
+        let shared = home.join(".agents").join("skills");
+        old_dirs.extend([shared.join("axiopera"), shared.join(NAME)]);
+    }
+    let mut migrate = Vec::new();
+    for old_dir in old_dirs {
+        let old = old_dir.join("SKILL.md");
+        match inspect(home, &old, history) {
+            Ok(Existing::Missing) => {}
+            Ok(Existing::Custom) => result
+                .warnings
+                .push(format!("kept unrecognized skill at {}", old.display())),
+            Ok(known) => migrate.push((old, known)),
+            Err(error) => result.warnings.push(format!("{error:#}")),
         }
-        Err(error) => {
-            result.warning = Some(format!("{error:#}"));
-            false
-        }
-    };
-    if mode == Mode::Update && current == Existing::Missing && !migrate {
+    }
+    result.warnings.dedup();
+    if mode == Mode::Update && current == Existing::Missing && migrate.is_empty() {
         return Ok(result);
     }
     if current != Existing::Current {
@@ -241,22 +246,37 @@ fn install_at(home: &Path, host: Agent, mode: Mode, history: &str) -> Result<Out
             .with_context(|| format!("writing {}", result.path.display()))?;
         result.changed = true;
     }
-    if migrate {
-        // A retry can finish cleanup even if the new skill was already installed.
-        if inspect(home, &old, history)? != Existing::Previous {
-            result.warning = Some(format!(
-                "old skill changed during installation at {}",
-                old.display()
-            ));
-        } else if let Err(e) = fs::remove_file(&old) {
-            result.warning = Some(format!("could not remove {}: {e}", old.display()));
-        } else {
-            result.changed = true;
-            if let Err(e) = fs::remove_dir(&old_dir)
-                && !matches!(e.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound)
-            {
-                result.warning = Some(format!("could not remove {}: {e}", old_dir.display()));
+    // A retry can finish cleanup even if the new skill was already installed.
+    for (old, known) in migrate {
+        match inspect(home, &old, history) {
+            Ok(found) if found == known => {}
+            Ok(Existing::Missing) => continue,
+            Ok(_) => {
+                result.warnings.push(format!(
+                    "old skill changed during installation at {}",
+                    old.display()
+                ));
+                continue;
             }
+            Err(error) => {
+                result.warnings.push(format!("{error:#}"));
+                continue;
+            }
+        }
+        if let Err(e) = fs::remove_file(&old) {
+            result
+                .warnings
+                .push(format!("could not remove {}: {e}", old.display()));
+            continue;
+        }
+        result.changed = true;
+        let old_dir = old.parent().unwrap();
+        if let Err(e) = fs::remove_dir(old_dir)
+            && !matches!(e.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound)
+        {
+            result
+                .warnings
+                .push(format!("could not remove {}: {e}", old_dir.display()));
         }
     }
     Ok(result)
@@ -338,9 +358,8 @@ mod tests {
         let home = Home::new();
         assert!(home.sync().updated.is_empty());
         assert!(!home.0.exists());
-        let skills = home.0.join(".agents/skills");
-        let old = skills.join("axiopera/SKILL.md");
-        let new = skills.join(NAME).join("SKILL.md");
+        let old = home.0.join(".agents/skills/axiopera/SKILL.md");
+        let new = home.0.join(".codex/skills").join(NAME).join("SKILL.md");
         let extra = old.with_file_name("notes.md");
         put(&old, &OLD.replace('\n', "\r\n"));
         put(&extra, "keep");
@@ -366,6 +385,69 @@ mod tests {
         assert_eq!(fs::read_to_string(&new).unwrap(), CONTENT);
         put(&new, &CONTENT.replace('\n', "\r\n"));
         assert!(home.sync().updated.is_empty());
+    }
+
+    #[test]
+    fn codex_migrates_both_names_from_the_shared_root_and_the_private_old_name() {
+        let home = Home::new();
+        let shared = home.0.join(".agents/skills");
+        let private = home.0.join(".codex/skills");
+        let target = private.join(NAME).join("SKILL.md");
+        let renamed = shared.join(NAME).join("SKILL.md");
+        let other = shared.join("unrelated/SKILL.md");
+        put(&renamed, CONTENT);
+        put(&other, CONTENT);
+        let report = home.sync();
+        assert!(report.warnings.is_empty());
+        assert_eq!(report.updated.len(), 1);
+        assert_eq!(Path::new(&report.updated[0]), target);
+        assert!(!renamed.exists());
+        assert_eq!(fs::read_to_string(&target).unwrap(), CONTENT);
+
+        let private_old = private.join("axiopera/SKILL.md");
+        let shared_old = shared.join("axiopera/SKILL.md");
+        put(&private_old, OLD);
+        put(&shared_old, OLD);
+        put(&renamed, OLD);
+        let installed = home.install(Agent::Codex, Mode::Install).unwrap();
+        assert!(installed.changed && installed.warnings.is_empty());
+        assert_eq!(installed.path, target);
+        assert!(!private_old.exists() && !shared_old.exists() && !renamed.exists());
+        assert_eq!(fs::read_to_string(&other).unwrap(), CONTENT);
+        assert!(home.sync().updated.is_empty());
+    }
+
+    #[test]
+    fn codex_keeps_shared_copies_until_the_private_install_succeeds() {
+        let home = Home::new();
+        let target = home.0.join(".codex/skills").join(NAME).join("SKILL.md");
+        let shared = home.0.join(".agents/skills/axiopera/SKILL.md");
+        let custom = home.0.join(".agents/skills").join(NAME).join("SKILL.md");
+        put(&shared, OLD);
+        put(&custom, "keep shared");
+        put(&target, "keep private");
+        let report = home.sync();
+        assert!(report.updated.is_empty());
+        assert_eq!(report.warnings.len(), 1);
+        assert!(home.install(Agent::Codex, Mode::Install).is_err());
+        assert_eq!(fs::read_to_string(&shared).unwrap(), OLD);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep private");
+        let forced = home.install(Agent::Codex, Mode::Force).unwrap();
+        assert!(forced.changed);
+        assert_eq!(forced.warnings.len(), 1);
+        assert_eq!(fs::read_to_string(&target).unwrap(), CONTENT);
+        assert!(!shared.exists());
+        assert_eq!(fs::read_to_string(&custom).unwrap(), "keep shared");
+    }
+
+    #[test]
+    fn other_install_targets_leave_codex_untouched() {
+        let home = Home::new();
+        let shared = home.0.join(".agents/skills/axiopera/SKILL.md");
+        put(&shared, OLD);
+        home.install(Agent::Pi, Mode::Install).unwrap();
+        assert_eq!(fs::read_to_string(&shared).unwrap(), OLD);
+        assert!(!home.0.join(".codex").exists());
     }
 
     #[test]
@@ -396,9 +478,9 @@ mod tests {
         let report = home.sync();
         assert!(report.updated.is_empty());
         assert_eq!(report.warnings.len(), 1);
-        assert!(!home.0.join(".agents/skills").join(NAME).exists());
+        assert!(!home.0.join(".codex").exists());
         let forced = home.install(Agent::Codex, Mode::Force).unwrap();
-        assert!(forced.changed && forced.warning.is_some());
+        assert!(forced.changed && forced.warnings.len() == 1);
         assert_eq!(fs::read_to_string(&old).unwrap(), edited);
     }
 
@@ -423,7 +505,7 @@ mod tests {
         for (host, root) in [
             (Agent::Claude, ".claude"),
             (Agent::Codebuddy, ".codebuddy"),
-            (Agent::Codex, ".agents"),
+            (Agent::Codex, ".codex"),
             (Agent::Grok, ".grok"),
             (Agent::Agy, ".gemini/config"),
             (Agent::Pi, ".pi/agent"),
@@ -463,7 +545,8 @@ mod tests {
             crate::ipc::exit::ERROR
         );
         assert_eq!(fs::read_to_string(&conflict).unwrap(), "custom skill");
-        for root in [".agents", ".grok", ".gemini/config"] {
+        assert!(!home.0.join(".agents").exists());
+        for root in [".codex", ".grok", ".gemini/config"] {
             assert_eq!(
                 fs::read(home.0.join(root).join("skills").join(NAME).join("SKILL.md")).unwrap(),
                 CONTENT.as_bytes()
@@ -485,7 +568,7 @@ mod tests {
         assert!(install_at(Path::new(""), Agent::Codex, Mode::Install, HISTORY).is_err());
         assert!(install_at(Path::new("relative"), Agent::Codex, Mode::Force, HISTORY).is_err());
         let home = Home::new();
-        let path = home.0.join(".agents/skills").join(NAME).join("SKILL.md");
+        let path = home.0.join(".codex/skills").join(NAME).join("SKILL.md");
         fs::create_dir_all(&path).unwrap();
         for mode in [Mode::Install, Mode::Force, Mode::Update] {
             assert!(home.install(Agent::Codex, mode).is_err());

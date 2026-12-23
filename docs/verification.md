@@ -80,8 +80,9 @@ Windows 上，Pi full 和 OpenCode read/full 使用 `gpt-6.1-terra` 验证文件
 | [宿主通知](backends.md#宿主通知)：Codex 门铃，包括宿主自行 `inbox` 后撤回提醒；app-server 客户端会话的来源为 `vscode` | `codex_doorbell.py`；Windows、Codex 0.169.0 实测：宿主收件后队列提醒被撤回。撤回失败时 ledger 保留队列 ID，daemon 重启后重试；原生队列已无该项时清理本地 ID |
 | [宿主通知](backends.md#宿主通知)：Codex 插件 hook 在工具调用之后提醒，隐藏的工具仍可由 hook 调用；不调工具时由本轮之后的门铃提醒 | `codex_hooks.py` 验证 hook 与 MCP 的线程配置；桌面端实测覆盖已安装、已信任插件。自主收件的模型实测使用了服从调用间指令的提示 |
 | [宿主通知](backends.md#宿主通知)：Grok monitor 在工具调用之后和空闲时送达 `watch` 的输出，以及它的速率和行长限制；monitor 启动的命令没有 `GROK_SESSION_ID` | `grok_monitor.py`。会话变量依据 monitor 与终端子进程的环境差异；送达实测使用了服从调用间指令的提示；字节数与速率上限依据源码。[Grok monitor rate_limiter.rs](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-tools/src/implementations/grok_build/monitor/rate_limiter.rs)、[event.rs](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-tools/src/implementations/grok_build/monitor/event.rs) |
-| [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)：skill 的读取位置 | Grok 在隔离的主目录中用 `grok inspect` 实测；文档 [Claude skills](https://code.claude.com/docs/en/skills)；源码 [Codex host_roots.rs](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/skills/src/host_roots.rs) |
-| [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)：Skill 名称与显式调用 | [Codex 技能文档](https://developers.openai.com/codex/skills/)记录了 0.176.0 的默认行为。Windows 上用 Codex CLI 0.179.0 的 `debug prompt-input` 核对初始列表，用本地模拟模型端点核对 `codex exec` 按完整名称加载的正文。 |
+| [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)的读取位置 | Windows 11 上用 Grok 1.0.112 的 `grok inspect --json` 和 OpenCode 2.6.6 发给本机模型的请求，验证两者都会读取 [Claude 目录](https://code.claude.com/docs/en/skills)和共享目录。[OpenCode 发现规则](https://opencode.ai/docs/skills/) |
+| [Codex 独立 Skill](usage.md#skill-与-codex-插件)的兼容目录 | 在隔离主目录将旧文件迁到 `~/.codex/skills/`，设置 `CODEX_HOME` 指向该主目录下的 `.codex`。Windows 11 的 Codex CLI 0.179.0 和 WSL2 的 0.162.1 执行 `debug prompt-input` 均列出新名称，文件路径只出现一次。两处同时放同名副本时，WSL2 上会列出两项。[发现源码](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/ext/skills/src/host_roots.rs#L140-L166) |
+| [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)的显式调用 | Windows 11 上用 Codex CLI 0.179.0 的 `codex exec` 向本机模型发送两次独立请求。迁移后两次请求都列出新名称。普通请求中 Skill 正文出现 0 次，显式调用 `$axiopera-multi-harness-delegation` 时出现 1 次。[Codex Skill 文档](https://developers.openai.com/codex/skills/) |
 | [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)：Codex 插件的安装、卸载和卸载后的残留，包括 hook 的信任记录和内容基线 | 手动实验：在临时 `CODEX_HOME` 中和桌面端分别安装、信任和卸载，再运行 `axiopera plugin cleanup`；源码 Codex 0.164.0 [plugin_trust.rs](https://github.com/openai/codex/blob/6aaac694803004a63c6f393d153c96d22521a6b9/codex-rs/hooks/src/engine/plugin_trust.rs#L51-L117) |
 | [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)：Codex 插件的更新 | 手动实验：Codex CLI 0.177.3，临时 `CODEX_HOME` 中 marketplace 所跟的分支从 v0.5.5 移到 v0.5.6 后运行 `codex plugin marketplace upgrade axiopera`，marketplace 快照和已安装插件的缓存都变为 0.5.6 |
 | [Skill 与 Codex 插件](usage.md#skill-与-codex-插件)：插件内 Skill 改名 | Codex CLI 0.179.0 在临时 `CODEX_HOME` 中通过 Git marketplace 将 v0.5.6 插件升级到改名测试版，初始列表只保留新插件入口。独立安装的旧版仍会单独列出。 |
@@ -213,7 +214,7 @@ OpenCode 后台 shell 和 Pi 的 `@tintinweb/pi-subagents` 0.26.2 均在首轮�
 
 ## update
 
-`python spikes/update.py` 在临时目录中更新一份 Axiopera，隔离数据目录和用户主目录。探针检查另一个进程运行旧文件时的替换、保留自定义 Skill、运行中任务阻止替换、停止空闲 daemon 和新 daemon 启动后清理旧文件。`--axiopera` 传入版本号低于最新 Release 的构建时，再从 Release 更新。探针用 rustc 编译一个不应答的替身 agent。
+`python spikes/update.py` 在临时目录中更新一份 Axiopera，隔离数据目录和用户主目录。探针检查另一个进程运行旧文件时的替换、运行中任务阻止替换、停止空闲 daemon 和新 daemon 启动后清理旧文件。Codex 独立版目标已有自定义内容时，两处文件都保留。移除冲突后重复更新，共享副本迁到 Codex 目录。`--axiopera` 传入版本号低于最新 Release 的构建时，再从 Release 更新。探针用 rustc 编译一个不应答的替身 agent。
 
 Windows 11 上用 v0.2.2、v0.3.1、v0.4.0、v0.5.0、v0.5.6 的独立 Skill 验证五种历史内容。程序已是最新版时，`update --check` 保持文件不变，`update` 迁移旧名，再次执行保持修改时间不变。用两个内置 Skill 内容不同的构建运行 `update --from`，确认写入第二个构建的内容。Windows 目录联接和 WSL2 Ubuntu 符号链接指向的共享文件均保留。
 

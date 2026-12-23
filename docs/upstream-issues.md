@@ -2,6 +2,10 @@
 
 升级宿主 CLI 时，先在隔离会话中核对对应条目。兼容限制解除时，同步更新[后端文档](backends.md)和[验证依据](verification.md)。
 
+## Codex
+
+Codex 将 `$CODEX_HOME/skills` 标为兼容目录。[上游变更](https://github.com/openai/codex/pull/10437)保留了该目录的读取能力。Axiopera 将独立 Skill 安装到默认的 `~/.codex/skills`，避免其他宿主从共享目录发现它。升级 Codex 时，在隔离的主目录运行 `axiopera skill install codex`，用 `codex debug prompt-input` 确认新名称和文件路径仍然可见。若上游移除该路径，需重新评估独立安装和迁移范围。[验证依据](verification.md#依据)
+
 ## Pi 和 OpenCode v2
 
 Pi 或社区 subagent 插件升级后，用 [Pi 探针](../spikes/pi_extensions.py)的 `subagents` 模式核对后台任务 ID、完成通知和父进程的释放时机。父轮 `agent_settled` 后子任务可能仍在运行，完成通知开启的下一轮应计入同一任务。`host` 模式核对通知扩展在空闲和忙碌时的投递，以及卸载后的前台等待。

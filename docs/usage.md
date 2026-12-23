@@ -108,25 +108,27 @@ skill 让 agent 在会话中首次使用 Axiopera 时运行 `axiopera guide --ho
 |---|---|---|
 | CodeBuddy CLI | `codebuddy` | `~/.codebuddy/skills/` |
 | Claude Code | `claude` | `~/.claude/skills/` |
-| Codex | `codex` | `~/.agents/skills/` |
+| Codex | `codex` | `~/.codex/skills/` |
 | Grok | `grok` | `~/.grok/skills/` |
 | Antigravity CLI | `agy` | `~/.gemini/config/skills/` |
 | Pi | `pi` | `~/.pi/agent/skills/` |
 | OpenCode v2 | `opencode` | `~/.config/opencode/skills/` |
 
-`~` 取 Windows 的 `USERPROFILE`，其他平台取 `HOME`。命令使用表中的固定位置；自定义 skill 目录可手动复制文件。Grok 默认也读取 Claude Code 和 Codex 的上述位置，已有一份时可直接使用。
+`~` 取 Windows 的 `USERPROFILE`，其他平台取 `HOME`。安装和更新使用表中的固定位置。自定义 `CODEX_HOME` 等目录时可手动复制文件。Grok 和 OpenCode 默认也读取 `~/.claude/skills/`。
 
 `axiopera skill install all` 依次安装到表中各目录，逐项输出结果；某一项失败后继续处理其余项，最终返回非零退出码。
 
 重复安装时，当前内容相同则跳过，能识别的旧版会自动更新。其他内容需要加 `--force` 才能覆盖。该选项只覆盖新名称下的 `SKILL.md`。删除对应 Skill 的子目录即可卸载。
 
-从 0.5.x 或更早版本升级时，先安装新版程序，再运行 `axiopera update` 迁移已安装的独立 Skill。也可以离线运行 `axiopera skill install <宿主>` 迁移指定宿主。0.6.x 和 0.7.x 会在新文件就位后删除能识别的旧版 `axiopera/SKILL.md`，仅在旧目录为空时删除目录。自行修改过的旧文件会保留并提示。按旧名称或路径禁用过 Skill 的用户需更新对应规则。
+从 0.5.x 或更早版本升级时，先安装新版程序，再运行 `axiopera update` 迁移已安装的独立 Skill。也可以离线运行 `axiopera skill install <宿主>` 迁移指定宿主。0.6.x 和 0.7.x 会在新文件就位后清理能识别的旧版 `axiopera/SKILL.md`，仅在旧目录为空时删除目录。自行修改过的旧文件会保留并提示。按旧名称或路径禁用过 Skill 的用户需更新对应规则。
+
+Codex 独立版从共享目录 `~/.agents/skills/` 迁到 [Codex 仍支持的兼容目录](upstream-issues.md#codex) `~/.codex/skills/`。迁移会检查共享目录中的新旧两个名称和 Codex 目录中的旧名。之前依赖共享副本的其他宿主需要单独安装，例如 `axiopera skill install pi`。
 
 `skill install --json` 在单宿主时输出对象，`all` 时输出数组。每项包含 `host`，成功时带 `path` 和 `changed`，有提示时带 `warning`，失败时带 `error`。
 
 Codex CLI 从 0.176.0 起默认只向模型列出 Skill 名称和路径。显式调用时，独立安装用 `$axiopera-multi-harness-delegation`，插件安装用 `$axiopera:axiopera-multi-harness-delegation`。保存过旧调用的提示词也需要更新。
 
-Codex 插件包含同一个 skill，另带 hook，让宿主在一轮进行中也能得知子任务的消息。装了插件就不必再复制 skill。插件不包含 `axiopera` 程序。
+Codex 插件包含同一个 Skill，另带 hook，让宿主在一轮进行中也能得知子任务的消息。独立版和插件同时安装时，Codex 会列出两项。只用插件时可删除上表中 Codex 的独立 Skill 子目录。插件不包含 `axiopera` 程序。
 
 - 安装：`codex plugin marketplace add Victor-Quqi/Axiopera`，再 `codex plugin add axiopera@axiopera`。
 - 更新：`codex plugin marketplace upgrade axiopera`，已安装的插件随之更新。

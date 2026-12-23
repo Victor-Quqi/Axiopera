@@ -38,7 +38,7 @@ Run `axiopera update` to update the executable and any standalone skills you ins
 axiopera skill install all
 ```
 
-Start a new session to use `axiopera-multi-harness-delegation`. To install for just one agent, replace `all` with `claude`, `codebuddy`, `codex`, `grok`, `agy` (Antigravity CLI), `pi`, or `opencode`.
+Start a new session to use `axiopera-multi-harness-delegation`. To install for just one agent, replace `all` with `claude`, `codebuddy`, `codex`, `grok`, `agy` (Antigravity CLI), `pi`, or `opencode`. The standalone Codex skill goes in `~/.codex/skills/`. The Codex plugin already includes the same skill. [Install locations and migration](docs/usage.md#skill-与-codex-插件)
 
 **These sub-task notifications require a plugin**
 

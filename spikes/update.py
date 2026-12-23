@@ -34,10 +34,12 @@ def run(root, source):
     (home / "config.toml").write_text(f"[agents.claude]\npath = {json.dumps(str(agent))}\n", encoding="utf-8")
     # Standalone skills live under the user profile, outside AXIOPERA_HOME.
     profile = root / "profile"
-    edited = profile / ".agents/skills/axiopera-multi-harness-delegation/SKILL.md"
-    edited.parent.mkdir(parents=True)
-    edited.write_bytes(b"local instructions")
-    env = clean_env(AXIOPERA_HOME=str(home), USERPROFILE=str(profile), HOME=str(profile))
+    skill = Path("skills/axiopera-multi-harness-delegation/SKILL.md")
+    private = profile / ".codex" / skill
+    shared = profile / ".agents" / skill
+    profile.mkdir()
+    env = clean_env(AXIOPERA_HOME=str(home), USERPROFILE=str(profile), HOME=str(profile),
+                    CODEX_HOME=str(profile / ".codex"))
 
     def cli(*args, fails=False):
         result = subprocess.run([str(exe), "--json", "--caller", "manual:update-probe", *args], env=env, cwd=root,
@@ -55,6 +57,11 @@ def run(root, source):
         return sorted(p.name for p in exe.parent.iterdir() if p.name != exe.name)
 
     try:
+        cli("skill", "install", "codex")
+        bundled = private.read_bytes()
+        shared.parent.mkdir(parents=True)
+        shared.write_bytes(bundled)
+        private.write_bytes(b"local instructions")
         check = cli("update", "--check")
         assert check["installed"] == version() and not check["updated"], check
 
@@ -65,8 +72,8 @@ def run(root, source):
             done = cli("update", "--from", str(source))
             assert done["updated"] and done["still_running"] == 1 and Path(done["path"]) == exe, done
             assert done["skills"]["updated"] == [] and len(done["skills"]["warnings"]) == 1, done
-            assert edited.read_bytes() == b"local instructions"
-            assert list(profile.rglob("SKILL.md")) == [edited]
+            assert private.read_bytes() == b"local instructions"
+            assert shared.read_bytes() == bundled
             assert hook.poll() is None
             assert bool(set_aside()) == (os.name == "nt"), set_aside()
         finally:
@@ -82,8 +89,12 @@ def run(root, source):
         assert cli("daemon", "status")["pid"] == first
         cli("cancel", task)
 
+        private.unlink()
         done = cli("update", "--from", str(source))
         assert done["updated"] and done["still_running"] == 0, done
+        assert done["skills"] == {"updated": [str(private)], "warnings": []}, done
+        assert private.read_bytes() == bundled
+        assert list(profile.rglob("SKILL.md")) == [private]
         assert cli("daemon", "status")["pid"] != first
         assert set_aside() == [], set_aside()
 
