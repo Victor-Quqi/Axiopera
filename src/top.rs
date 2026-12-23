@@ -2438,8 +2438,9 @@ mod tests {
     }
 
     fn task(id: &str, parent: &str, status: &str, at: u64, more: Value) -> Task {
+        // Use an unnamed root. In a linked worktree, "." inherits the main repository's name.
         let mut fields = json!({
-            "id": id, "parent": parent, "agent": "codex", "tier": "work", "cwd": ".",
+            "id": id, "parent": parent, "agent": "codex", "tier": "work", "cwd": std::path::MAIN_SEPARATOR_STR,
             "status": status, "turns": 1, "delivered": 0, "changed_files": [],
             "stalled": false, "detached": false, "created_ms": at, "updated_ms": at,
         });
