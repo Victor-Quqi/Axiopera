@@ -80,7 +80,7 @@ Codex 不再等待某个请求的应答时发出 `serverRequest/resolved`，应�
 
 后端自己拒绝且没有请求批准的操作，按原生错误返回给子 agent。适配器通过 Claude 的 `permission_denials`、Codex 的 auto-review 结果、Grok 工具错误中的 `Auto mode blocked this action` 识别并记录。
 
-AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP，并通过 `_meta.antigravity.eagerMcpServers` 将 `axiopera` 声明为即时加载（AGY 1.5.26 起 ACP 客户端 MCP 默认改为懒加载）。新建 read 任务使用任务专用只读 agent（`tools: [read_file, search_web]`、`inheritMcp: false`），写文件、shell、原生子任务和第三方 MCP 工具不会暴露给模型；由 Axiopera 0.5.4 创建、带有 `agy-read-hook` 的只读会话在冷续接时沿用原 `PreToolUse` hook 策略（需 AGY 1.5.20+）。AGY 1.5.16 起，父会话转发原生子 agent 的审批，`toolCallId` 的前缀标明子会话。父轮等子任务和普通后台命令结束后返回。旧版仍从父会话记录发现子会话，核对发送者后单独载入，并通过会话记录跟踪后台任务收尾。
+派发任务和查询模型均要求 AGY 1.5.16 或更高版本。AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP，并通过 `_meta.antigravity.eagerMcpServers` 将 `axiopera` 声明为即时加载（AGY 1.5.26 起 ACP 客户端 MCP 默认改为懒加载）。新建 read 任务使用任务专用只读 agent（`tools: [read_file, search_web]`、`inheritMcp: false`），写文件、shell、原生子任务和第三方 MCP 工具不会暴露给模型；由 Axiopera 0.5.4 创建、带有 `agy-read-hook` 的只读会话在冷续接时沿用原 `PreToolUse` hook 策略（需 AGY 1.5.20+）。父会话转发原生子 agent 的审批，`toolCallId` 的前缀标明子会话。父轮等子任务和普通后台命令结束后返回。`work` 需要 AGY 开放 `auto` 模式。
 
 ## 可执行文件与配置继承
 

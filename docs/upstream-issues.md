@@ -27,7 +27,7 @@ OpenCode 原生后台 shell 的完成通知携带命令输出。[宿主探针](.
 | 自定义 agent 的新会话首轮缺少客户端提供的 MCP 工具。[上游 #1603](https://github.com/google-antigravity/antigravity-cli/issues/1603) | 使用专用 read agent 新建会话，首轮能直接调用 Axiopera 的 `answers`。 | AGY 1.5.26 已通过（搭配 `eagerMcpServers` 直接在 `session/new` 暴露任务 MCP）；Axiopera 0.7.0 起要求 AGY 1.5.26 或更高版本，移除新建只读会话后补调 `session/resume` 的分支。 |
 | 截至 1.5.28，默认 agent 缺少原生文件名和正文搜索工具；自定义 agent 的 `tools` 加入 `list_dir`、`find_by_name` 或 `grep_search` 后，模型声明中也不出现这些工具。 | 在关闭 shell 和 Axiopera 工作区工具的只读任务中，按文件名及正文分别找出未知的嵌套文件。 | 通过后改用原生工具。 |
 | 续接会话沿用创建时的工具列表。上游是否支持更换列表待确认。 | 同一会话 read → work 后能写文件，work → read 后只有只读和任务通信工具；两次切换都保留原会话历史。 | 解除 [`send --tier` 的限制](../src/daemon/mod.rs)，更新 guide 和权限说明。 |
-| 1.5.15 仍需单独载入子会话才能收到审批。自 1.5.16 起，父会话收到的 `toolCallId` 带有发起操作的子会话 ID。[版本对照](verification.md#agy-新版-acp-的最低版本) | 同时派两个子任务，批准延时命令，拒绝另一个。核对审批归属、文件写入和 `wait` 的结束时间。 | [适配器](../src/agent/agy.rs) 在 1.5.16 起使用父会话审批和原生轮末。Axiopera 0.6.0 起移除旧版专用的子会话发现、载入和收尾逻辑。 |
+| AGY 1.5.16 起，父 ACP 会话转发子任务审批并等待后台任务结束。[版本对照](verification.md#agy-新版-acp-的最低版本) | 同时派两个子任务，批准延时命令，拒绝另一个。核对审批归属、文件写入和 `wait` 的结束时间。 | 1.5.16 是最低支持版本。升级 AGY 时同时检查中途消息和取消待审批任务。 |
 
 ## Grok Build
 

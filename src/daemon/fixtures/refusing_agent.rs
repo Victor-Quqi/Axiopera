@@ -45,6 +45,9 @@ fn main() {
         };
         let done = reply("\"result\":{\"stopReason\":\"end_turn\"}");
         match method {
+            "initialize" => say(reply(
+                "\"result\":{\"agentInfo\":{\"version\":\"1.5.16\"}}",
+            )),
             "session/new" => say(reply(
                 "\"result\":{\"sessionId\":\"00000000-0000-4000-8000-000000000001\"}",
             )),

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -81,6 +81,15 @@ fn read_agent(profile: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn require_version(info: &Value) -> Result<&str> {
+    let version = info["agentInfo"]["version"].as_str().unwrap_or("unknown");
+    anyhow::ensure!(
+        at_least(version, (1, 5, 16)),
+        "AGY version {version} is unsupported. Upgrade Antigravity CLI to 1.5.16 or later."
+    );
+    Ok(version)
+}
+
 struct Connection {
     proc: Proc,
     rpc: Rpc,
@@ -97,10 +106,7 @@ async fn connect(
     let (proc, stdout) = Proc::spawn_with(exe, args, &spec.cwd, env, spec.trace.as_deref())?;
     let (rpc, incoming) = Rpc::start(stdout, proc.stdin.clone());
     let info = rpc.call("initialize", initialize()).await?;
-    let version = info["agentInfo"]["version"]
-        .as_str()
-        .unwrap_or("")
-        .to_owned();
+    let version = require_version(&info)?.to_owned();
     Ok(Connection {
         proc,
         rpc,
@@ -229,17 +235,11 @@ struct State {
     steering: Option<PendingSteer>,
     inputs: Inputs,
     text: String,
-    // Root tools still running beyond the end of the originating prompt.
-    tools: HashSet<String>,
-    // A spawn is visible on the wire before its child ID is written to the transcript.
-    spawns: HashMap<String, Option<Instant>>,
-    children: HashSet<String>,
-    waking: bool,
 }
 
 impl State {
     fn replied(&mut self, id: u64, reply: Result<Value, RpcError>, events: &Events) {
-        if self.prompt != Some(id) && !self.steering.as_ref().is_some_and(|s| s.request == id) {
+        if self.prompt != Some(id) && self.steering.as_ref().is_none_or(|s| s.request != id) {
             return;
         }
         if let Some(steer) = self.steering.take() {
@@ -433,33 +433,28 @@ impl Agy {
             }
         }
         settings(&reply, &events);
-        let brain = data_dir(&spec.env).join("brain");
-        let path = transcript(&brain, &session);
+        let path = data_dir(&spec.env)
+            .join("brain")
+            .join(&session)
+            .join(".system_generated/logs/transcript.jsonl");
         let cursor = std::fs::metadata(&path).map_or(0, |f| f.len());
         let _ = events.send(AgentEvent::Session {
             id: session.clone(),
-            file: Some(path),
+            file: Some(path.clone()),
         });
         let state = Arc::new(Mutex::new(State::default()));
         let driver = Driver {
             rpc: rpc.clone(),
-            legacy_children: !at_least(&version, (1, 5, 16)),
             root: session.clone(),
-            brain,
-            cwd: spec.cwd.clone(),
+            transcript: path,
             tier: spec.tier,
             events,
             state: state.clone(),
-            journals: HashMap::from([(
-                session.clone(),
-                Journal {
-                    offset: cursor,
-                    ..Default::default()
-                },
-            )]),
-            candidates: HashMap::new(),
+            journal: Journal {
+                offset: cursor,
+                ..Default::default()
+            },
             approvals: HashMap::new(),
-            parent_woke: false,
         };
         let pump = tokio::spawn(driver.run(incoming));
         Ok(Self {
@@ -514,16 +509,11 @@ impl Agy {
             .await
             .context("AGY exited before admitting the message")
     }
-    pub fn in_turn(&self) -> bool {
+    // ACP keeps session/prompt open until child and background work finishes.
+    pub fn busy(&self) -> bool {
         self.state.lock().unwrap().prompt.is_some()
     }
-    pub fn busy(&self) -> bool {
-        self.in_turn() || self.has_background()
-    }
-    pub fn has_background(&self) -> bool {
-        let s = self.state.lock().unwrap();
-        !s.tools.is_empty() || !s.spawns.is_empty() || !s.children.is_empty() || s.waking
-    }
+
     pub async fn interrupt(&mut self) -> Result<()> {
         self.rpc
             .notify("session/cancel", json!({"sessionId":self.session}))
@@ -532,22 +522,12 @@ impl Agy {
     }
 }
 
-fn transcript(brain: &Path, id: &str) -> PathBuf {
-    brain
-        .join(id)
-        .join(".system_generated/logs/transcript.jsonl")
-}
-
 #[derive(Default)]
 struct Journal {
     offset: u64,
     user_inputs: Vec<String>,
-    spawn_slots: HashSet<u64>,
-    unmatched_children: usize,
     delivered_after_pending: HashSet<u64>,
     version: Option<(std::time::SystemTime, u64)>,
-    // Rows read and not acted on yet, oldest first.
-    held: Vec<Value>,
 }
 
 impl Journal {
@@ -576,59 +556,6 @@ impl Journal {
         }
     }
 
-    // The rows to act on now, in order: all read so far up to the first that `waits`, which
-    // stays with those after it for a later call.
-    fn ready(&mut self, rows: Vec<Value>, waits: impl Fn(&Value) -> bool) -> Vec<Value> {
-        self.held.extend(rows);
-        let end = self.held.iter().position(waits).unwrap_or(self.held.len());
-        self.held.drain(..end).collect()
-    }
-
-    // The transcript identifies the child and parent, but has no ACP tool call ID.
-    // A discovered child accounts for one successful spawn, never an in-flight one.
-    fn match_spawns(&mut self, parent: &str, spawns: &mut HashMap<String, Option<Instant>>) {
-        while self.unmatched_children > 0 {
-            let completed = spawns
-                .iter()
-                .filter_map(|(key, time)| {
-                    let (owner, _) = key.split_once(':')?;
-                    time.filter(|_| owner == parent).map(|time| (key, time))
-                })
-                .min_by_key(|(_, time)| *time);
-            let Some((key, _)) = completed else { break };
-            let key = key.clone();
-            spawns.remove(&key);
-            self.unmatched_children -= 1;
-        }
-    }
-
-    fn find_children(
-        &mut self,
-        parent: &str,
-        rows: &[Value],
-        candidates: &mut HashMap<String, String>,
-    ) {
-        for row in rows {
-            let index = row["step_index"].as_u64().unwrap();
-            if row["type"] == "PLANNER_RESPONSE"
-                && let Some(calls) = row["tool_calls"].as_array()
-            {
-                for (offset, call) in calls.iter().enumerate() {
-                    if call["name"] == "invoke_subagent" {
-                        self.spawn_slots.insert(index + offset as u64 + 1);
-                    }
-                }
-            } else if row["type"] == "GENERIC"
-                && self.spawn_slots.remove(&index)
-                && let Some(id) = row["content"].as_str().and_then(child_id)
-            {
-                candidates.insert(id, parent.to_owned());
-            }
-        }
-    }
-
-    // AGY rewrites running steps in place. Seek past the settled prefix only; later
-    // steps (including concurrent spawns) can already be complete.
     fn drain(&mut self, path: &Path) -> std::io::Result<Vec<Value>> {
         let mut file = std::fs::File::open(path)?;
         let metadata = file.metadata()?;
@@ -668,51 +595,15 @@ impl Journal {
     }
 }
 
-fn child_id(body: &str) -> Option<String> {
-    let mut lines = body
-        .lines()
-        .skip_while(|s| s.starts_with("Created At: ") || s.starts_with("Completed At: "));
-    if lines.next()? != "Created the following subagent:" {
-        return None;
-    }
-    let rest = lines.collect::<Vec<_>>().join("\n");
-    let data = serde_json::Deserializer::from_str(&rest)
-        .into_iter::<Value>()
-        .next()?
-        .ok()?;
-    Some(
-        Uuid::parse_str(data["conversationId"].as_str()?)
-            .ok()?
-            .to_string(),
-    )
-}
-
-fn system_sender(row: &Value) -> Option<&str> {
-    if row["type"] != "SYSTEM_MESSAGE" || row["source"] != "SYSTEM" {
-        return None;
-    }
-    row["content"]
-        .as_str()?
-        .lines()
-        .find(|l| l.starts_with("[Message] timestamp="))?
-        .split_whitespace()
-        .nth(2)?
-        .strip_prefix("sender=")
-}
-
 struct Driver {
     rpc: Rpc,
-    legacy_children: bool,
     root: String,
-    brain: PathBuf,
-    cwd: PathBuf,
+    transcript: PathBuf,
     tier: Tier,
     events: Events,
     state: Arc<Mutex<State>>,
-    journals: HashMap<String, Journal>,
-    candidates: HashMap<String, String>,
-    approvals: HashMap<(String, String), oneshot::Sender<()>>,
-    parent_woke: bool,
+    journal: Journal,
+    approvals: HashMap<String, oneshot::Sender<()>>,
 }
 
 impl Drop for Driver {
@@ -729,14 +620,11 @@ impl Drop for Driver {
 impl Driver {
     // Forwarded calls arrive on the root wire session. The prefix is only used
     // for attribution; approval replies still belong to the original request.
-    fn tool_owner<'a>(&self, session: &'a str, id: &'a str) -> &'a str {
-        if !self.legacy_children
-            && let Some((owner, _)) = id.split_once(':')
-            && Uuid::try_parse(owner).is_ok()
-        {
-            return owner;
-        }
-        session
+    fn tool_owner<'a>(&'a self, id: &'a str) -> &'a str {
+        id.split_once(':')
+            .map(|(owner, _)| owner)
+            .filter(|owner| Uuid::try_parse(owner).is_ok())
+            .unwrap_or(&self.root)
     }
 
     async fn run(mut self, mut incoming: mpsc::UnboundedReceiver<Incoming>) {
@@ -747,7 +635,7 @@ impl Driver {
                     Some(msg) => self.receive(msg).await,
                     None => break,
                 },
-                _ = tick.tick() => self.inspect().await,
+                _ = tick.tick() => self.inspect(),
             }
         }
         let _ = self.events.send(AgentEvent::Exited("agy exited".into()));
@@ -757,7 +645,7 @@ impl Driver {
         match msg {
             Incoming::Reply { id, result } => {
                 // AGY records interjections in its transcript without echoing a user chunk.
-                self.inspect().await;
+                self.inspect();
                 self.state.lock().unwrap().replied(id, result, &self.events);
             }
             Incoming::Notification { method, params } if method == "session/update" => {
@@ -780,18 +668,17 @@ impl Driver {
         let Some(session) = p["sessionId"].as_str() else {
             return;
         };
-        if !self.journals.contains_key(session) {
+        if session != self.root {
             return;
         }
-        let root = session == self.root;
         let u = &p["update"];
         let mut s = self.state.lock().unwrap();
         match u["sessionUpdate"].as_str().unwrap_or("") {
-            "config_option_update" if root => settings(u, &self.events),
-            "user_message_chunk" if root => s
+            "config_option_update" => settings(u, &self.events),
+            "user_message_chunk" => s
                 .inputs
                 .read(u["content"]["text"].as_str().unwrap_or(""), &self.events),
-            "agent_message_chunk" if root => {
+            "agent_message_chunk" => {
                 if let Some(text) = u["content"]["text"].as_str().filter(|s| !s.is_empty()) {
                     self.events.progress();
                     s.text.push_str(text);
@@ -801,36 +688,16 @@ impl Driver {
                 let Some(id) = u["toolCallId"].as_str() else {
                     return;
                 };
-                let key = format!("{session}:{id}");
                 if u["sessionUpdate"] == "tool_call_update" {
                     self.events.progress();
                 }
                 let name = u["name"].as_str().unwrap_or("tool");
                 let finish = matches!(u["status"].as_str(), Some("completed" | "failed"));
-                if finish
-                    && let Some(gone) = self.approvals.remove(&(session.to_owned(), id.to_owned()))
-                {
+                if finish && let Some(gone) = self.approvals.remove(id) {
                     let _ = gone.send(());
                 }
-                if self.legacy_children && finish {
-                    if root && s.tools.remove(&key) && s.prompt.is_none() {
-                        s.waking = true;
-                    }
-                    if u["status"] == "failed" {
-                        s.spawns.remove(&key);
-                    } else if let Some(completed) = s.spawns.get_mut(&key) {
-                        *completed = Some(Instant::now());
-                    }
-                } else if self.legacy_children && u["sessionUpdate"] == "tool_call" {
-                    if root {
-                        s.tools.insert(key.clone());
-                    }
-                    if name == "invoke_subagent" {
-                        s.spawns.entry(key.clone()).or_insert(None);
-                    }
-                }
                 if u["sessionUpdate"] == "tool_call" {
-                    if self.tool_owner(session, id) == self.root && !s.text.is_empty() {
+                    if self.tool_owner(id) == self.root && !s.text.is_empty() {
                         let _ = self
                             .events
                             .send(AgentEvent::Said(std::mem::take(&mut s.text)));
@@ -841,7 +708,7 @@ impl Driver {
                         .or_else(|| u["title"].as_str())
                         .unwrap_or("");
                     let _ = self.events.send(AgentEvent::Tool {
-                        id: Some(key),
+                        id: Some(format!("{session}:{id}")),
                         name: name.to_owned(),
                         detail: super::clip(detail, 300),
                     });
@@ -872,7 +739,7 @@ impl Driver {
         };
         let allow = choice("allow_once");
         let reject = choice("reject_once");
-        let known = self.journals.contains_key(session);
+        let known = session == self.root;
         let bridge = bridge_tool(name, self.tier);
         let reply = |option: Option<Value>| match option {
             Some(o) => json!({"outcome":{"outcome":"selected","optionId":o}}),
@@ -888,11 +755,10 @@ impl Driver {
         }
         let (tx, rx) = oneshot::channel();
         let call_id = tool["toolCallId"].as_str().unwrap_or("");
-        let key = (session.to_owned(), call_id.to_owned());
-        if let Some(previous) = self.approvals.insert(key, tx) {
+        if let Some(previous) = self.approvals.insert(call_id.to_owned(), tx) {
             let _ = previous.send(());
         }
-        let owner = self.tool_owner(session, call_id);
+        let owner = self.tool_owner(call_id);
         let summary = if owner == self.root {
             title.to_owned()
         } else {
@@ -921,150 +787,9 @@ impl Driver {
         });
     }
 
-    async fn inspect(&mut self) {
-        if !self.legacy_children {
-            // ACP keeps session/prompt open through child and background work.
-            // Only consumption of in-turn input still needs the root transcript.
-            let journal = self.journals.get_mut(&self.root).unwrap();
-            for row in journal
-                .drain(&transcript(&self.brain, &self.root))
-                .unwrap_or_default()
-            {
-                journal.observe_input(&row, &self.state, &self.events);
-            }
-            return;
-        }
-        let mut updates = Vec::new();
-        for (sid, journal) in &mut self.journals {
-            let rows = journal
-                .drain(&transcript(&self.brain, sid))
-                .unwrap_or_default();
-            if rows.is_empty() && journal.held.is_empty() {
-                continue;
-            }
-            journal.find_children(sid, &rows, &mut self.candidates);
-            updates.push((sid.clone(), rows));
-        }
-        self.attach_children();
-        let known_children: HashSet<_> = self
-            .journals
-            .keys()
-            .filter(|id| *id != &self.root)
-            .cloned()
-            .collect();
-        // A child's wake and the parent's answer can both precede its readable transcript.
-        // Process them in order once the sender's identity is known.
-        for (sid, rows) in updates {
-            let journal = self.journals.get_mut(&sid).unwrap();
-            let rows = journal.ready(rows, |r| {
-                sid == self.root
-                    && system_sender(r).is_some_and(|id| self.candidates.contains_key(id))
-            });
-            for r in rows {
-                let body = r["content"].as_str().unwrap_or("");
-                if sid == self.root {
-                    journal.observe_input(&r, &self.state, &self.events);
-                }
-                match r["type"].as_str() {
-                    Some("PLANNER_RESPONSE") if r["status"] == "DONE" => {
-                        let calls = r["tool_calls"]
-                            .as_array()
-                            .map(Vec::as_slice)
-                            .unwrap_or_default();
-                        if calls.is_empty() && !body.is_empty() {
-                            let mut s = self.state.lock().unwrap();
-                            if sid != self.root {
-                                s.children.remove(&sid);
-                            } else if self.parent_woke {
-                                self.parent_woke = false;
-                                s.waking = false;
-                                if s.prompt.is_none() {
-                                    s.text.clear();
-                                    let _ = self.events.send(AgentEvent::TurnEnded {
-                                        ok: true,
-                                        result: body.to_owned(),
-                                        error: None,
-                                        usage: None,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    Some("SYSTEM_MESSAGE") if sid == self.root && r["source"] == "SYSTEM" => {
-                        let mut s = self.state.lock().unwrap();
-                        let from_child =
-                            system_sender(&r).is_some_and(|id| known_children.contains(id));
-                        if !from_child && !s.waking && s.tools.is_empty() {
-                            continue;
-                        }
-                        if body.contains("All your subagents and background tasks have been stopped due to server restart.") {
-                            continue;
-                        }
-                        self.parent_woke = true;
-                        s.waking = true;
-                        if s.prompt.is_none() {
-                            let _ = self.events.send(AgentEvent::TurnStarted);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // A changed native journal format must surface as a task error instead of silently
-        // stranding the child on a permission request the parent cannot receive.
-        let mut state = self.state.lock().unwrap();
-        for (parent, journal) in &mut self.journals {
-            journal.match_spawns(parent, &mut state.spawns);
-        }
-        if state
-            .spawns
-            .values()
-            .flatten()
-            .any(|t| t.elapsed() > Duration::from_secs(30))
-        {
-            let _ = self.events.send(AgentEvent::Exited(
-                "could not locate the AGY subagent in its parent's transcript".into(),
-            ));
-        }
-    }
-    fn attach_children(&mut self) {
-        // Authenticate the relationship against the child's own system record. A tool's
-        // output alone must never attach an unrelated conversation to this task.
-        for (id, parent) in self.candidates.clone() {
-            let path = transcript(&self.brain, &id);
-            let Some(first) = std::fs::File::open(&path)
-                .ok()
-                .and_then(|f| std::io::BufReader::new(f).lines().next())
-                .and_then(Result::ok)
-                .and_then(|l| serde_json::from_str::<Value>(&l).ok())
-            else {
-                continue;
-            };
-            self.candidates.remove(&id);
-            if system_sender(&first) != Some(parent.as_str()) {
-                continue;
-            }
-            if self.journals.contains_key(&id) {
-                continue;
-            }
-            self.journals.insert(id.clone(), Journal::default());
-            self.journals.get_mut(&parent).unwrap().unmatched_children += 1;
-            self.state.lock().unwrap().children.insert(id.clone());
-            // Loading can replay approval requests before the load reply arrives.
-            let rpc = self.rpc.clone();
-            let events = self.events.clone();
-            let params = json!({"sessionId":id,"cwd":self.cwd,"mcpServers":[]});
-            tokio::spawn(async move {
-                let load = rpc.call("session/load", params);
-                let error = match tokio::time::timeout(Duration::from_secs(30), load).await {
-                    Ok(Ok(_)) => return,
-                    Ok(Err(e)) => e.to_string(),
-                    Err(_) => "session/load timed out".into(),
-                };
-                let _ = events.send(AgentEvent::Exited(format!(
-                    "loading AGY subagent {id}: {error}"
-                )));
-            });
+    fn inspect(&mut self) {
+        for row in self.journal.drain(&self.transcript).unwrap_or_default() {
+            self.journal.observe_input(&row, &self.state, &self.events);
         }
     }
 }
@@ -1095,38 +820,33 @@ mod tests {
     }
 
     #[test]
-    fn child_forwarding_requires_a_known_release() {
+    fn acp_requires_an_identifiable_supported_version() {
         for version in ["1.5.16", "1.5.16+build.2", "1.5.17", "1.10.0", "2.0.0"] {
-            assert!(at_least(version, (1, 5, 16)), "{version}");
+            let info = json!({"agentInfo":{"version":version}});
+            assert_eq!(require_version(&info).unwrap(), version);
         }
-        for version in ["1.5.9", "1.5.15", "1.5.16-rc.1", "", "unknown"] {
-            assert!(!at_least(version, (1, 5, 16)), "{version}");
+        for version in ["1.5.15", "1.5.16-rc.1", "", "unknown"] {
+            let info = json!({"agentInfo":{"version":version}});
+            let err = require_version(&info).unwrap_err().to_string();
+            assert!(err.contains("1.5.16 or later"), "{err}");
         }
-    }
-
-    fn test_driver(root: &str, brain: &Path, events: Events, legacy_children: bool) -> Driver {
-        Driver {
-            rpc: Rpc::closed(),
-            legacy_children,
-            root: root.to_owned(),
-            brain: brain.to_owned(),
-            cwd: brain.to_owned(),
-            tier: Tier::Work,
-            events,
-            state: Arc::default(),
-            journals: HashMap::from([(root.to_owned(), Journal::default())]),
-            candidates: HashMap::new(),
-            approvals: HashMap::new(),
-            parent_woke: false,
-        }
+        assert!(require_version(&json!({})).is_err());
     }
 
     #[tokio::test(start_paused = true)]
     async fn forwarded_children_share_one_prompt_but_have_independent_approvals() {
         let root = Uuid::new_v4().to_string();
-        let brain = std::env::temp_dir().join(&root);
         let (events, mut rx) = Events::channel();
-        let mut driver = test_driver(&root, &brain, events, false);
+        let mut driver = Driver {
+            rpc: Rpc::closed(),
+            root: root.clone(),
+            transcript: std::env::temp_dir().join(&root),
+            tier: Tier::Work,
+            events,
+            state: Arc::default(),
+            journal: Journal::default(),
+            approvals: HashMap::new(),
+        };
         driver.state.lock().unwrap().prompt = Some(9);
         driver.update(
             &json!({"sessionId":root,"update":{"sessionUpdate":"tool_call",
@@ -1174,14 +894,7 @@ mod tests {
         assert!(
             matches!(rx.try_recv(), Ok(AgentEvent::TurnEnded { ok: true, result, .. }) if result == "parent reply")
         );
-        let s = driver.state.lock().unwrap();
-        assert!(
-            s.prompt.is_none()
-                && s.tools.is_empty()
-                && s.spawns.is_empty()
-                && s.children.is_empty()
-                && !s.waking
-        );
+        assert!(driver.state.lock().unwrap().prompt.is_none());
     }
 
     #[tokio::test]
@@ -1278,90 +991,5 @@ mod tests {
             .unwrap()
             .push(json!({"name":label,"modelId":"another-variant"}));
         assert_eq!(preferred_variant(&session, label, None), None);
-    }
-
-    #[test]
-    fn discovered_child_only_counts_against_a_completed_spawn_of_its_parent() {
-        let time = Instant::now();
-        let mut spawns = HashMap::from([
-            ("parent:one".into(), None),
-            ("parent:two".into(), None),
-            ("other:one".into(), Some(time)),
-        ]);
-        let mut journal = Journal {
-            unmatched_children: 1,
-            ..Default::default()
-        };
-        journal.match_spawns("parent", &mut spawns);
-        assert_eq!(spawns.len(), 3);
-        // The other spawn fails after discovery, before the successful call replies.
-        spawns.remove("parent:one");
-        *spawns.get_mut("parent:two").unwrap() = Some(time);
-        journal.match_spawns("parent", &mut spawns);
-        assert_eq!(journal.unmatched_children, 0);
-        assert_eq!(spawns, HashMap::from([("other:one".into(), Some(time))]));
-    }
-
-    #[test]
-    fn child_routing_requires_native_spawn_output_and_a_system_sender() {
-        let parent = "6584e8a1-e918-4a0f-88b6-47148672c31a";
-        let id = "1cf609ad-ab02-4be5-af76-3bd314191878";
-        let body = format!(
-            "Created At: t\nCompleted At: t\nCreated the following subagent:\n{}\nMore information",
-            json!({"conversationId":id})
-        );
-        assert_eq!(child_id(&body).as_deref(), Some(id));
-        assert!(child_id(&format!("command output\n{body}")).is_none());
-        assert!(child_id(&body.replace(id, "../other")).is_none());
-        let mut row = json!({"type":"SYSTEM_MESSAGE","source":"SYSTEM",
-            "content":format!("header\n[Message] timestamp=t sender={parent} priority=p content=hello")});
-        assert_eq!(system_sender(&row), Some(parent));
-        row["source"] = json!("MODEL");
-        assert!(system_sender(&row).is_none());
-    }
-
-    #[tokio::test]
-    async fn child_wake_is_replayed_once_its_transcript_identifies_the_parent() {
-        let brain = std::env::temp_dir().join(format!("axiopera-agy-{}", Uuid::new_v4()));
-        let root = Uuid::new_v4().to_string();
-        let child = Uuid::new_v4().to_string();
-        let from = |sender: &str| {
-            json!({"type":"SYSTEM_MESSAGE","source":"SYSTEM",
-            "content":format!("[Message] timestamp=t sender={sender} priority=p content=hello")})
-        };
-        let write = |id: &str, rows: Vec<Value>| {
-            let path = transcript(&brain, id);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let mut body = String::new();
-            for (i, mut row) in rows.into_iter().enumerate() {
-                row["step_index"] = json!(i);
-                row["status"] = json!("DONE");
-                body.push_str(&row.to_string());
-                body.push('\n');
-            }
-            std::fs::write(path, body).unwrap();
-        };
-        write(
-            &root,
-            vec![
-                json!({"type":"PLANNER_RESPONSE","tool_calls":[{"name":"invoke_subagent"}]}),
-                json!({"type":"GENERIC","content":format!("Created the following subagent:\n{}",json!({"conversationId":child}))}),
-                from(&child),
-                json!({"type":"PLANNER_RESPONSE","content":"child finished"}),
-            ],
-        );
-        let (events, mut rx) = Events::channel();
-        let mut driver = test_driver(&root, &brain, events, true);
-        driver.inspect().await;
-        assert!(rx.try_recv().is_err());
-        write(&child, vec![from(&root)]);
-        driver.inspect().await;
-        assert!(matches!(rx.try_recv(), Ok(AgentEvent::TurnStarted)));
-        assert!(
-            matches!(rx.try_recv(), Ok(AgentEvent::TurnEnded { ok: true, result, .. }) if result == "child finished")
-        );
-        driver.inspect().await;
-        assert!(rx.try_recv().is_err());
-        std::fs::remove_dir_all(brain).unwrap();
     }
 }

@@ -641,7 +641,8 @@ async fn discover(
             catalog.native_model = model;
         }
         Agent::Agy => {
-            rpc(proc, lines, 1, "initialize", super::agy::initialize()).await?;
+            let info = rpc(proc, lines, 1, "initialize", super::agy::initialize()).await?;
+            super::agy::require_version(&info)?;
             let mut session = rpc(
                 proc,
                 lines,
@@ -1011,7 +1012,10 @@ mod tests {
                 continue;
             }
             let result = match msg["method"].as_str() {
-                Some("initialize") => json!({}),
+                Some("initialize") if mode == "old-agy" => {
+                    json!({"agentInfo":{"version":"1.5.15"}})
+                }
+                Some("initialize") => json!({"agentInfo":{"version":"1.5.16"}}),
                 Some("session/new") => json!({"sessionId":"catalog",
                     "models":{"availableModels":[{"name":"First (High)","modelId":"first-high"}]},
                     "configOptions":[
@@ -1078,6 +1082,14 @@ mod tests {
             };
             send(json!({"jsonrpc":"2.0","id":msg["id"],"result":result}));
         }
+    }
+
+    #[tokio::test]
+    async fn agy_catalog_rejects_unsupported_versions() {
+        let error = fixture(Agent::Agy, "old-agy", Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("1.5.16 or later"), "{error:#}");
     }
 
     #[tokio::test]
