@@ -38,7 +38,7 @@ Axiopera 支持 Claude Code、CodeBuddy CLI、Codex、Grok Build、Antigravity C
 axiopera skill install all
 ```
 
-装好后新开会话即可使用 `axiopera-multi-harness-delegation`。只给某个 agent 安装时，把 `all` 换成 `claude`、`codebuddy`、`codex`、`grok`、`agy`（Antigravity CLI）、`pi` 或 `opencode`。Codex 独立版安装到 `~/.codex/skills/`。使用 Codex 插件时，插件已包含同一份 Skill。[安装位置与迁移](docs/usage.md#skill-与-codex-插件)
+装好后新开会话即可使用 `axiopera-multi-harness-delegation`。只给某个 agent 安装时，把 `all` 换成 `claude`、`codebuddy`、`codex`、`grok`、`agy`（Antigravity CLI）、`pi`、`dsh` 或 `opencode`。[安装位置与迁移](docs/usage.md#skill-与-codex-插件)
 
 **以下子任务提醒需要插件或扩展**
 

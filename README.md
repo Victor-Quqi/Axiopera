@@ -38,7 +38,7 @@ Run `axiopera update` to update the executable and any standalone skills you ins
 axiopera skill install all
 ```
 
-Start a new session to use `axiopera-multi-harness-delegation`. To install for just one agent, replace `all` with `claude`, `codebuddy`, `codex`, `grok`, `agy` (Antigravity CLI), `pi`, or `opencode`. The standalone Codex skill goes in `~/.codex/skills/`. The Codex plugin already includes the same skill. [Install locations and migration](docs/usage.md#skill-与-codex-插件)
+Start a new session to use `axiopera-multi-harness-delegation`. To install for just one agent, replace `all` with `claude`, `codebuddy`, `codex`, `grok`, `agy` (Antigravity CLI), `pi`, `dsh`, or `opencode`. [Install locations and migration](docs/usage.md#skill-与-codex-插件)
 
 **These sub-task notifications require a plugin or extension**
 
@@ -47,7 +47,7 @@ Start a new session to use `axiopera-multi-harness-delegation`. To install for j
 
 Both clients normally notify Codex after its turn ends. With the plugin, Codex can act on sub-task updates after its next tool call returns. The Codex terminal already receives mid-turn updates on a shared daemon running 0.151.0 or later.
 
-**Installing the plugin’s bundled skill separately creates a duplicate.**
+**The plugin includes the skill. Installing it separately creates a duplicate.**
 
 Run these commands, trust the plugin's hooks in Codex, then start a new session.
 
