@@ -45,9 +45,11 @@ axiopera skill install all
 <details>
 <summary>Codex 桌面端 / VS Code 的轮中提醒</summary>
 
-这两个客户端默认在本轮结束后才提醒 Codex。装插件后，下一次工具调用返回时就能处理子任务的消息。普通 Codex 终端已支持轮中提醒。
+这两个客户端默认在本轮结束后才提醒 Codex。装插件后，下一次工具调用返回时就能处理子任务的消息。Codex 终端连接 0.151.0 或更高版本的共享 daemon 时已支持轮中提醒。
 
-插件自带 Skill。在终端运行以下命令，然后在 Codex 中信任插件的 hook，再新开会话。
+**插件自带 Skill，单独安装会重复。**
+
+在终端运行以下命令，然后在 Codex 中信任插件的 hook，再新开会话。
 
 ```sh
 codex plugin marketplace add Victor-Quqi/Axiopera

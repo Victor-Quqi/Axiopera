@@ -14,7 +14,8 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use super::{Daemon, RELEASED, is_news, render};
-use crate::agent::{self, codex_remote::Remote};
+use crate::agent;
+use crate::agent::codex_remote::{PushStatus, Remote};
 use crate::ipc::Agent;
 use crate::store::{CodexHost, Event, PendingPush};
 
@@ -29,6 +30,8 @@ const RETRY: Duration = Duration::from_secs(30);
 const RETRY_MAX: Duration = Duration::from_secs(600);
 const HOST_TTL: Duration = Duration::from_secs(60);
 const HOST_CAPACITY: usize = 128;
+const PUSH_REQUIREMENT: &str =
+    "direct delivery requires a shared Codex daemon running 0.151.0 or later";
 const HEADER: &str = "From your sub-tasks (sent by axiopera, not typed by the user):\n";
 /// Codex's fallback model policy clips tool output above this many UTF-8 bytes.
 const TOOL_OUTPUT_BYTES: usize = 12_000;
@@ -94,34 +97,53 @@ impl Daemon {
             .probe(caller, "is not on the shared Codex daemon", async {
                 Remote::connect(&host.exe, home)
                     .await?
-                    .is_open(&host.thread)
+                    .push_status(&host.thread)
                     .await
             })
             .await;
-        let reach = if shared == Some(true) {
-            Reach::Push
-        } else {
-            let queued = self
-                .probe(caller, "has no Codex queue", async {
-                    Remote::private(&host.exe, home)
-                        .await?
-                        .serves_queue(&host.thread)
-                        .await
-                })
-                .await;
-            let why = match (shared, queued) {
-                (_, Some(true)) => None,
-                (Some(false), Some(false)) => Some(
+        match shared {
+            Some(PushStatus::Ready) => return (Reach::Push, None),
+            Some(PushStatus::Unsupported) => {
+                self.retire_push(caller);
+                return (Reach::Wait, Some(PUSH_REQUIREMENT));
+            }
+            _ => {}
+        }
+        let queued = self
+            .probe(caller, "has no Codex queue", async {
+                Remote::private(&host.exe, home)
+                    .await?
+                    .serves_queue(&host.thread)
+                    .await
+            })
+            .await;
+        match (shared, queued) {
+            (_, Some(true)) => (Reach::Doorbell, None),
+            (Some(PushStatus::Closed), Some(false)) => (
+                Reach::Wait,
+                Some(
                     "it is neither on the shared Codex daemon nor open in the Codex app or IDE extension",
                 ),
-                _ => Some("Codex did not answer within 5 seconds"),
-            };
-            if why.is_some() {
-                return (Reach::Wait, why);
-            }
-            Reach::Doorbell
-        };
-        (reach, None)
+            ),
+            _ => (Reach::Wait, Some("Codex did not answer within 5 seconds")),
+        }
+    }
+
+    // A saved route can outlive the daemon that supported it. Keep the endpoint
+    // while inbox still needs it to check a receipt or withdraw a queued reminder.
+    fn retire_push(&self, caller: &str) {
+        let mut st = self.lock();
+        st.host_checked.remove(caller);
+        if st.ledger.pending_pushes.contains_key(caller) || st.ledger.doorbells.contains_key(caller)
+        {
+            return;
+        }
+        if let Some(host) = st.ledger.codex_hosts.remove(caller)
+            && let Err(e) = st.ledger.save(&self.opts.home)
+        {
+            st.ledger.codex_hosts.insert(caller.to_string(), host);
+            self.log(&format!("removing the push route for {caller}: {e:#}"));
+        }
     }
 
     fn cache_host_check(st: &mut super::State, caller: &str) {
@@ -151,19 +173,18 @@ impl Daemon {
         })
     }
 
-    /// The check's answer, or None when Codex gave none in time. A failed check counts as no
-    /// and goes to the log.
-    async fn probe(
+    /// A failed check counts as unavailable. Only a timeout returns None.
+    async fn probe<T: Default>(
         &self,
         caller: &str,
         failure: &str,
-        check: impl Future<Output = anyhow::Result<bool>>,
-    ) -> Option<bool> {
+        check: impl Future<Output = anyhow::Result<T>>,
+    ) -> Option<T> {
         match tokio::time::timeout(PROBE, check).await {
-            Ok(Ok(yes)) => Some(yes),
+            Ok(Ok(status)) => Some(status),
             Ok(Err(e)) => {
                 self.log(&format!("{caller} {failure}: {e:#}"));
-                Some(false)
+                Some(T::default())
             }
             Err(_) => {
                 self.log(&format!("{caller} {failure}: Codex did not answer"));
@@ -411,14 +432,14 @@ impl Daemon {
         let mut host = host.clone();
         if self.cached_host(caller, &host).is_none() {
             let (reach, why) = probe.await;
-            if reach == Reach::Wait {
-                return Err(why.unwrap_or("the host is unavailable").to_string());
-            }
-            host.doorbell = reach == Reach::Doorbell;
             let mut st = self.lock();
             let Some(saved) = st.ledger.codex_hosts.get_mut(caller) else {
                 return Ok(("the host was removed".to_string(), false));
             };
+            if reach == Reach::Wait {
+                return Err(why.unwrap_or("the host is unavailable").to_string());
+            }
+            host.doorbell = reach == Reach::Doorbell;
             let previous = std::mem::replace(saved, host.clone());
             if let Err(e) = st.ledger.save(&self.opts.home) {
                 st.ledger.codex_hosts.insert(caller.to_string(), previous);
@@ -494,14 +515,16 @@ impl Daemon {
             if news.is_empty() {
                 return Ok(("no events requiring attention".to_string(), false));
             }
-            if !r.is_open(&host.thread).await? {
-                anyhow::bail!("the session is closed");
+            // The shared daemon may have changed since the route was cached.
+            match r.push_status(&host.thread).await? {
+                PushStatus::Closed => anyhow::bail!("the session is closed"),
+                PushStatus::Unsupported => {
+                    self.retire_push(caller);
+                    return Ok((PUSH_REQUIREMENT.to_string(), false));
+                }
+                PushStatus::Ready => {}
             }
-            let taken = if r.uses_tool_output() {
-                self.tool_batch(&approvals, &events)?
-            } else {
-                self.batch(&approvals, &events)
-            };
+            let taken = self.tool_batch(&approvals, &events)?;
             if !self.worth_pushing(caller, &taken) {
                 return Ok(("nothing left to send".to_string(), false));
             }
@@ -525,8 +548,8 @@ impl Daemon {
             }
             let more = taken.left > 0;
             batch = Some((taken, marker.clone()));
-            let how = r.message(&host.thread, &message, &marker).await?;
-            anyhow::Ok((how.to_string(), more))
+            r.push(&host.thread, &message, &marker).await?;
+            anyhow::Ok(("sent tool output".to_string(), more))
         })
         .await;
         let outcome = match sent {
@@ -767,7 +790,7 @@ mod tests {
             serde_json::json!({"turn": 1, "ok": true}),
         );
         let events = f.d.unseen(&f.d.lock(), "codex:host", &[]);
-        let taken = f.d.batch(&[], &events);
+        let taken = f.d.tool_batch(&[], &events).unwrap();
         assert_eq!(taken.items.len(), 1, "the note fills the first push");
         assert!(f.d.worth_pushing("codex:host", &taken));
         f.d.collect(u64::MAX).unwrap();
@@ -1064,6 +1087,29 @@ mod capability_cache_tests {
     }
 
     #[tokio::test]
+    async fn retiring_an_unsupported_route_leaves_the_news_for_inbox() {
+        let f = crate::daemon::tests::fixture();
+        let caller = "codex:host";
+        let host = registered_host(&f, false);
+        f.d.emit("test", "stalled", serde_json::json!({"quiet_secs": 60}));
+        assert!(f.d.reminder(caller).is_none());
+        f.d.lock().host_checked.clear();
+        let (_, more) =
+            f.d.push_to_host(caller, &host, async {
+                f.d.retire_push(caller);
+                (Reach::Wait, Some(PUSH_REQUIREMENT))
+            })
+            .await
+            .unwrap();
+        assert!(!more);
+        let saved = crate::store::Ledger::load(&f.d.opts.home).unwrap();
+        assert!(!saved.codex_hosts.contains_key(caller));
+        assert!(saved.cursors.is_empty());
+        assert!(f.d.reminder(caller).is_some());
+        assert_eq!(f.d.unseen(&f.d.lock(), caller, &[]).len(), 1);
+    }
+
+    #[tokio::test]
     async fn inbox_keeps_an_unconfirmed_batch_when_read_back_is_unavailable() {
         let f = crate::daemon::tests::fixture();
         registered_host(&f, false);
@@ -1093,6 +1139,7 @@ mod capability_cache_tests {
             st.ledger.save(&f.d.opts.home).unwrap();
         }
         let before = std::fs::read(f.d.opts.home.join("ledger.json")).unwrap();
+        f.d.retire_push("codex:host");
         let restored = Arc::new(
             Daemon::load(super::super::options(f.d.opts.home.clone()).unwrap(), None).unwrap(),
         );

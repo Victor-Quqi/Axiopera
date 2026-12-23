@@ -45,9 +45,11 @@ Start a new session to use `axiopera-multi-harness-delegation`. To install for j
 <details>
 <summary>Mid-turn updates in Codex desktop and VS Code</summary>
 
-Both clients normally notify Codex after its turn ends. With the plugin, Codex can act on sub-task updates after its next tool call returns. The regular Codex terminal already receives mid-turn updates.
+Both clients normally notify Codex after its turn ends. With the plugin, Codex can act on sub-task updates after its next tool call returns. The Codex terminal already receives mid-turn updates on a shared daemon running 0.151.0 or later.
 
-The plugin includes the skill. Run these commands, trust the plugin's hooks in Codex, then start a new session.
+**Installing the plugin’s bundled skill separately creates a duplicate.**
+
+Run these commands, trust the plugin's hooks in Codex, then start a new session.
 
 ```sh
 codex plugin marketplace add Victor-Quqi/Axiopera

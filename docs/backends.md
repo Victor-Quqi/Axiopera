@@ -167,7 +167,7 @@ CodeBuddy、Codex、Grok、AGY 和 OpenCode 的原生子会话，以及 Pi 自�
 | Claude Code，含 VS Code 扩展 | 自动开启一轮 | 下一次工具调用前送达 | 后台运行 `wait`，退出后 `inbox` |
 | AGY | 后台 `wait` 完成后自动开新一轮 | 可在当前命令结束后、下一项工作开始前调用 `inbox` | 后台运行 `axiopera wait`，收到完成消息后运行 `axiopera inbox` |
 | Grok | 自动开启一轮 | 用 monitor 时下一次工具调用后送达；后台命令等本轮结束 | 用 monitor 运行 `watch`，再 `inbox` |
-| Codex TUI | 自动开启一轮 | 送入当前轮 | 共享 daemon 直推 |
+| Codex TUI，共享 daemon 0.151.0 及以上 | 自动开启一轮 | 送入当前轮 | 工具输出直推 |
 | Codex 桌面端、VS Code 扩展 | 约 10 秒内开启一轮 | 默认等本轮结束；启用[插件](usage.md#skill-与-codex-插件) hook 后，下一次工具调用后提醒 | 门铃，插件 hook |
 | 其他 Codex 会话 | 不唤醒 | 不送达 | 轮询 `wait`，再 `inbox` |
 | Pi TUI，扩展已连上当前 daemon | 自动开启一轮 | 下一次工具返回后送达 | [Pi 扩展](usage.md#pi-扩展)提醒后运行 `inbox` |
@@ -183,10 +183,9 @@ Claude 和 Grok 由宿主进程在后台命令退出时唤醒，与界面无关�
 
 经 ssh 等调用另一台机器上的 Axiopera 时（见[指定调用方](usage.md#指定调用方)），Claude 的后台 `wait` 和 Grok monitor 中的 `watch` 仍由本机宿主运行，送达方式与本机相同。Codex 的推送、门铃和插件 hook 都要求 daemon 与 Codex 会话在同一台机器上，跨机器时只能轮询 `wait` 和 `inbox`。远端 daemon 收到 `codex:` 调用方的 `spawn` 时仍在远端查找该会话：远端没有 Codex 时回执称找不到 Codex，有 Codex 时先后查询共享 daemon 和私有 app-server，各最多等 5 秒，再回落到轮询。
 
-Codex 交互式会话挂在用户级 app-server daemon 上时，Axiopera 经 `codex app-server proxy` 连接其 WebSocket JSON-RPC，用 `thread/loaded/list` 确认会话已加载。直推包含正文，无需插件或另调 `inbox`。发送格式取决于 `initialize` 返回的 `userAgent` 中的服务端版本。
+Codex 终端直推要求共享 app-server daemon 0.151.0 或更高版本。Axiopera 经 `codex app-server proxy` 连接共享 daemon，用 `thread/loaded/list` 确认会话已加载，版本取自 `initialize` 返回的 `userAgent`。版本过低或无法识别时，派发回执提示用 `wait` 和 `inbox` 收件。
 
-- Codex 0.151.0 起，Axiopera 以空 `input` 和 `toolOutput` 调用 `turn/start`。Codex 将工具输出送入当前轮，空闲时开启一轮。压缩时按普通工具输出处理。TUI 可能不显示正文。
-- 较早或无法识别版本的 daemon 沿用用户消息。忙时用 `turn/steer`，空闲时用 `turn/start`。0.150.0 的 `thread/turns/list` 需要在握手中声明 `experimentalApi`。
+直推以空 `input` 和 `toolOutput` 调用 `turn/start`，正文直接送入当前轮，空闲时开启一轮，无需插件或另调 `inbox`。压缩时按普通工具输出处理。TUI 可能不显示正文。
 
 `codex exec`、`--no-daemon`、带 `-c` 配置覆盖（Codex 0.164 起只开关 feature 的除外，未实测）、Windows 管理员终端中的会话不在该 daemon 上。桌面端和 VS Code 扩展的会话也不在，它们各自以 stdio 启动私有 app-server。
 
