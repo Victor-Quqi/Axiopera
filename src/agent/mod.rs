@@ -282,6 +282,8 @@ fn content_text(content: &Value) -> String {
 fn protocol_text(spec: &StartSpec) -> String {
     let ask = if matches!(spec.agent, Agent::Codex | Agent::Agy | Agent::Opencode) {
         "call the `ask` tool of the axiopera MCP server"
+    } else if spec.agent == Agent::Pi && spec.tier == Tier::Read {
+        "call the ask tool"
     } else {
         "run `axiopera ask \"<question>\"`"
     };

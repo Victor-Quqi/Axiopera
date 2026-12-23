@@ -663,6 +663,12 @@ async fn model_error(d: &Daemon, id: &str, error: String) -> String {
     if !agent::models::selection_error(&error) {
         return error;
     }
+    // An ordinary Pi catalog query loads extensions that read tasks must never start.
+    if d.lock().tasks.get(id).is_some_and(|entry| {
+        entry.task.agent == Agent::Pi && entry.task.tier == crate::ipc::Tier::Read
+    }) {
+        return format!("{error}\nPi read tasks cannot use models supplied by extensions.");
+    }
     let context = d.lock().tasks.get(id).map(|entry| {
         (
             entry.task.agent,

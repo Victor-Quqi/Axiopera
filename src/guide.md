@@ -15,7 +15,7 @@ session ends.
 Dispatch
   axiopera spawn codex "Fix the failing test in tests/parser.rs."
   axiopera spawn claude --tier read --name review -f task.md
-  Use --tier full with `spawn pi`, and --tier read or --tier full with `spawn opencode`.
+  Pi and OpenCode require --tier read or --tier full.
   Tiers: read (read-only; requests needing approval are refused;
               MCP: read-only tools only, none on CodeBuddy or Grok, Axiopera directory listing and communication tools on AGY and OpenCode; Grok shell: plain axiopera commands only),
          work (default: the agent's own auto mode), full (the broadest access the backend offers).
@@ -65,8 +65,8 @@ Answer questions
 Use `send <task> -f msg.md` or `reply <question> -f answer.md`; use `-` to read stdin.
 
 Sub-agents can talk to each other: give them each other's task IDs and tell them to run
-`axiopera tell <task> "..."` (Codex, AGY and OpenCode sub-agents have it as an MCP tool). You get a copy of
-every note.
+`axiopera tell <task> "..."` (Codex, AGY and OpenCode have an MCP tool for this).
+Pi read tasks use the `tell` tool. You get a copy of every note.
 
 Inspect and stop
   axiopera status           your sub-tasks       axiopera log <task>      recent events

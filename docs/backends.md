@@ -13,8 +13,10 @@
 | Codex | `read-only`，`never`，reviewer 为 `user` | `workspace-write`，`on-request`，reviewer 为 `auto_review` | `danger-full-access`，`on-request`，reviewer 为 `user` |
 | Grok Build | ask 模式，移除写入、子 agent、工作流、定时任务、媒体生成和 MCP 入口 | `autoMode:true`、`yoloMode:false` | `yoloMode:true` |
 | Antigravity CLI | 任务专用只读 agent，仅声明 `read_file`、`search_web` 并关闭个人 MCP 继承，搭配 Axiopera 工作区列目录、搜索与任务通信 MCP；0.5.4 创建的默认 agent 只读任务续接时沿用其 `PreToolUse` hook | 原生 `--sandbox` 和 `auto` 模式 | 原生 `--dangerously-skip-permissions` |
-| Pi | 不支持 | 不支持 | Pi RPC，沿用本机工具和扩展 |
+| Pi | `read`、`grep`、`find`、`ls` 和 Axiopera 通信工具 | 不支持 | Pi RPC，沿用本机工具和扩展 |
 | OpenCode v2 | 原生 read、glob、grep 和 Axiopera MCP 通信、目录工具 | 不支持 | 原生主 agent，使用其权限和项目规则，单次审批转给调用方 |
+
+Pi read 禁用用户扩展和 MCP，只加载 Axiopera 的 RPC 扩展，提供 `ask`、`tell`、`answers`。扩展注册的模型仅在 full 可用。读取范围取决于进程的文件权限，`find` 依赖 `fd`。
 
 OpenCode 从 full 降为 read 前须等原生后台任务结束。适配器给已有原生子会话关闭工具权限，并对主会话应用 read 规则。
 
@@ -67,7 +69,7 @@ read 档按上述只读规则裁决，其他需要批准的请求直接拒绝。
 
 CodeBuddy 和 Claude 的其他 control request 返回 unsupported。Codex 的 MCP elicitation 返回 decline，`requestUserInput` 返回空 answers。Grok 其他请求直接拒绝。上述情况均记为 `blocked`，由轮末汇总。
 
-托管 Pi 扩展的选择、确认、输入和编辑对话框，以及 OpenCode 的交互表单，均由适配器取消并记为 `blocked`。向父会话提问时，Pi 子任务运行 `axiopera ask`，OpenCode 子任务可调用 MCP 的 `ask` 工具。
+托管 Pi 扩展的选择、确认、输入和编辑对话框，以及 OpenCode 的交互表单，均由适配器取消并记为 `blocked`。向父会话提问时，Pi full 运行 `axiopera ask`，Pi read 调用 `ask` 工具，OpenCode 调用 MCP 的 `ask` 工具。
 
 Codex decline 不能带拒绝理由，适配器另用 steer 送入理由。Grok 通过 `_meta.followup_message` 传理由。各家要求持久化规则的批准选项均不使用。
 

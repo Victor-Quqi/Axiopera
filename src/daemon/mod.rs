@@ -3067,9 +3067,10 @@ impl Daemon {
 
 fn check_tier(agent: Agent, tier: ipc::Tier) -> Result<()> {
     match (agent, tier) {
-        (Agent::Pi, ipc::Tier::Read | ipc::Tier::Work) => {
-            refuse(ErrorCode::Invalid, "Pi supports --tier full only")
-        }
+        (Agent::Pi, ipc::Tier::Work) => refuse(
+            ErrorCode::Invalid,
+            "Pi supports --tier read and --tier full",
+        ),
         (Agent::Opencode, ipc::Tier::Work) => refuse(
             ErrorCode::Invalid,
             "OpenCode supports --tier read and --tier full",

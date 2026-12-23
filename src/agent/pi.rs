@@ -75,13 +75,24 @@ impl Pi {
     }
 
     pub async fn start(spec: &StartSpec, exe: &Path, events: Events) -> Result<Self> {
-        ensure!(spec.tier == Tier::Full, "Pi supports only the full tier");
+        ensure!(
+            spec.tier != Tier::Work,
+            "Pi supports --tier read and --tier full"
+        );
         let mut args = vec![
             "--mode".into(),
             "rpc".into(),
             "--append-system-prompt".into(),
             super::protocol_text(spec),
         ];
+        if spec.tier == Tier::Read {
+            args.extend([
+                "--no-extensions".into(),
+                "--no-mcp".into(),
+                "--tools".into(),
+                "read,grep,find,ls,ask,tell,answers".into(),
+            ]);
+        }
         if let Some(path) = &spec.resume_file {
             args.extend(["--session".into(), path.to_string_lossy().into_owned()]);
         } else if let Some(id) = &spec.resume {
@@ -91,6 +102,16 @@ impl Pi {
         if let Some(effort) = &spec.effort {
             args.extend(["--thinking".into(), effort.clone()]);
         }
+        let mut options = json!({
+            "model": spec.model,
+            "effort": spec.effort,
+            "resume": spec.resume.is_some(),
+            "read": spec.tier == Tier::Read,
+        });
+        if spec.tier == Tier::Read {
+            options["axiopera_bin"] = json!(std::env::current_exe()?);
+            options["task_id"] = json!(spec.task_id);
+        }
         let (pi, state) = Self::launch(
             exe,
             &args,
@@ -98,7 +119,7 @@ impl Pi {
             &spec.env,
             spec.trace.as_deref(),
             events,
-            json!({"model":spec.model, "effort":spec.effort, "resume":spec.resume.is_some()}),
+            options,
         )
         .await?;
         let id = state["sessionId"]

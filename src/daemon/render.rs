@@ -169,7 +169,9 @@ pub fn capability_notes(agent: Agent, tier: Tier) -> Vec<String> {
             Agent::Agy | Agent::Opencode => {
                 "MCP: Axiopera workspace directory listing and communication only; no shell".into()
             }
-            Agent::Pi => "Pi requires --tier full".into(),
+            Agent::Pi => {
+                "Pi read mode exposes only read/search and Axiopera communication tools".into()
+            }
         });
         notes.push(match agent {
             Agent::Grok => "shell commands other than plain axiopera commands are refused".into(),

@@ -66,7 +66,7 @@ enum Command {
         task: Vec<String>,
         #[arg(short = 'f', long = "file")]
         file: Option<PathBuf>,
-        /// Use full for Pi. OpenCode v2 accepts read or full.
+        /// Pi and OpenCode v2 require read or full.
         #[arg(long, value_enum, default_value = "work")]
         tier: Tier,
         /// Model name, passed to the agent as is.

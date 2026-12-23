@@ -116,7 +116,7 @@ pub(super) async fn assert_reaped(dir: &Path) {
 fn pi_and_opencode_reject_unsupported_dispatch_tiers() {
     use ipc::Tier::*;
     for (agent, allowed) in [
-        (Agent::Pi, &[Full][..]),
+        (Agent::Pi, &[Read, Full][..]),
         (Agent::Opencode, &[Read, Full][..]),
     ] {
         for tier in [Read, Work, Full] {
