@@ -203,7 +203,10 @@ Windows 和 WSL2 Ubuntu 上均用两个延迟发现模型的 provider 复测，L
 
 模型 ID 与原生 `opencode models --standalone` 一致，每个模型的候选强度与服务目录一致。只覆盖模型、只覆盖强度、同时覆盖，以及通过 Axiopera 配置选择模型，均核对了实际请求。项目指定 `focus` 时，read 和 full 的原生会话记录均为 `focus`，请求中带有它的专属系统指令。2.3.2 的模型端点等待项目插件完成注册。Windows 上，2.4.3 的延迟插件激活期间，模型目录先返回空数组或内置模型。项目插件清单发布后，目录只列出夹具模型，显式派发使用指定模型和项目主 agent。项目没有可用模型时，查询返回空目录。[2.4.3 插件清单](https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/plugin.ts)、[2.3.2 模型端点](https://github.com/anomalyco/opencode/blob/c0ad18b402eb2827fc1ee71c171b1177b3fc02d1/packages/server/src/location.ts#L36-L50)、[TUI 模型与强度选择](https://github.com/anomalyco/opencode/blob/c0ad18b402eb2827fc1ee71c171b1177b3fc02d1/packages/tui/src/context/local.tsx#L173-L253)
 
-WSL2 Ubuntu 上将项目默认值改成 `beta/low`，再重启 daemon 续接原任务。新任务保留首轮的 `alpha/high`。用 0.5.1 发布版创建的旧任务保留首轮的 `alpha`，请求和 `status` 均省略强度。两种任务的第二轮都沿用原生会话 ID。
+Windows 上用 OpenCode 2.3.2、2.4.5 和 2.6.7 验证冷续接。将项目默认值从 `alpha/high` 改为 `beta/low`，重启 daemon 后用 Axiopera 0.6.0 开发版续接，原生会话 ID 均不变。
+
+- 0.6.0 开发版创建的任务在三个版本上都保留 `alpha/high`，实际请求与 `status` 一致，见 `opencode_models.py` 的 `resume-project` 用例。另将插件加载延迟 1.8 秒，续接后请求中仍包含原主 agent `focus` 的专属指令。
+- Axiopera 0.5.1 创建的任务在 OpenCode 2.3.2 上从 `alpha` 切到 `beta`，在 2.4.5 和 2.6.7 上仍用 `alpha`。三个版本的原生会话模型字段在续接前后均为空。
 
 ### top
 
