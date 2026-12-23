@@ -14,6 +14,7 @@
 | Windows 11 | [默认 agent 的只读权限、工作区和网页搜索、冷续接](#antigravity-cli-1520) | Antigravity CLI 1.5.20 |
 | Windows 11 | [自定义 agent 配额对照、1.5.26 即时 MCP 加载、只读新建与 0.5.4 续接](#antigravity-cli-1526) | Antigravity CLI 1.5.26 |
 | Windows 11 | 任务派发、Pi read/full、原会话冷续接、宿主 TUI 收件、原生子任务、[模型默认值与 `top` 实际画面](#pi-与-opencode-的模型和任务显示) | Pi 1.6.0、OpenCode 2.3.2、2.4.5 |
+| Windows 11 | [DSH 任务、后台作业和宿主收件](#deepseek-harness) | DeepSeek Harness 0.3.0-rc.4 |
 | Windows 11 | [Pi 自定义配置目录的原生接管、模型配置诊断及社区插件后台子任务](#pi) | Pi 1.6.0、1.7.0 |
 | Linux，WSL2 Ubuntu 24.04 | 三家原生 Linux CLI 的端到端流程、sandbox 回连、进程组取消和 Codex 宿主推送 | Claude Code 2.1.296、Codex 0.162.1、Grok 1.0.52 |
 | Linux，WSL2 Ubuntu 24.04.4 | Pi full、OpenCode read/full 的工具、轮中追加与续接，两个原生 TUI 的忙闲收件，模型默认值与实际请求 | Pi 1.6.0、OpenCode 2.3.2 |
@@ -175,6 +176,12 @@ Windows 11，在隔离工作区对原生 `agy acp` 实测默认 agent 与自定�
 
 Windows 上同步以 `spikes/opencode_managed.py`、`spikes/opencode_models.py` 验证 OpenCode 2.4.5 全部通过；以隔离 `AXIOPERA_HOME` 验证 `axiopera models` 在 Claude Code 2.1.337、Grok 1.0.104、AGY 1.5.26 上正常返回目录。
 
+## DeepSeek Harness
+
+Windows 上用真实 DSH 和本地模型夹具运行 `python spikes/dsh_managed.py <dsh 的 lib/bin.js>`。省略 `--tier` 或指定 `work` 时，派发在创建任务前被拒绝。`send --tier work` 也会被拒绝，原任务的档位和输入队列保持不变。探针在独立的 Web profile 下验证模型目录、按任务选模、只读工具、问答、full 档写入和命令执行、轮中输入、后台作业唤醒、取消和冷续接。取消后延迟写入未发生，续接时未消费已撤销的消息。探针会拦截并报告浏览器启动尝试。`--effort high` 到达模型请求，无效档位在推理前被拒绝。另用第二个 DSH 进程持有或续写会话，Axiopera 均在派发新输入前识别接管。
+
+在临时 Web profile 安装仓库的 DSH 插件后，由原生 PowerShell 派发 Pi read 任务。DSH 忙时在同一轮收到提醒，空闲时被唤醒，两种情况均由 `axiopera_inbox` 取回结果。Windows 默认沙箱下，派发命令使用单次提权。
+
 ## Pi 与 OpenCode 的模型和任务显示
 
 模型探针在隔离的用户目录和项目中启动原生 TUI 和 Axiopera 任务，用本机 HTTP 服务记录模型 ID、推理强度，再与 `models`、`status`、`log` 和 `inbox` 对照。Pi 和 OpenCode 均需显式指定支持的权限档位。省略 `--tier` 和指定 `work` 的四次派发均在创建任务前返回错误。
@@ -237,7 +244,7 @@ Windows 11 和 WSL2 Ubuntu 24.04 上，版本号改为 0.5.4 的构建更新后�
 
 `python spikes/daemon_restart.py` 连续五次在 `daemon stop` 返回后立即并发启动两个客户端，核对两者都连到同一个新进程。
 
-Python 探针使用 Python 3.12 或更高版本。Pi 和 OpenCode 的 Python 探针以待测 CLI 路径为首个参数，在临时目录中使用本机模型服务，无需模型凭据。`pi_extensions.py` 的 `host` 模式使用 Git，`subagents` 模式会从 npm 下载两个固定版本的插件。`pi_watch.mjs` 只需 Node.js 24 或更高版本和编译好的 Axiopera。
+Python 探针使用 Python 3.12 或更高版本。Pi、DSH 和 OpenCode 的 Python 探针以待测 CLI 路径为首个参数，在临时目录中使用本机模型服务，无需模型凭据。`pi_extensions.py` 的 `host` 模式使用 Git，`subagents` 模式会从 npm 下载两个固定版本的插件。`pi_watch.mjs` 只需 Node.js 24 或更高版本和编译好的 Axiopera。
 
 Claude、Codex 和 Grok 探针默认查找本机 CLI，调用在线模型的用例需要已登录的 CLI 或有效模型凭据，并消耗对应额度。可用 `AXIOPERA_PROBE_CLAUDE`、`AXIOPERA_PROBE_CODEX`、`AXIOPERA_PROBE_GROK` 指定可执行文件路径。各脚本顶部列出参数。
 
