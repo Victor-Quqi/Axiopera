@@ -3,13 +3,13 @@
 Runs the Codex TUI in a pseudo-terminal, so it attaches to the user's shared Codex daemon, and
 spawns Claude sub-agents as that session:
   idle  the host has ended its turn; the result should arrive as a new turn
-  busy  the host is mid-turn; the result should be steered into that turn
+  busy  the host is mid-turn; the result should join that turn as tool output
   approval  a turn started from another connection, closed right after (as axiopera does),
             needs approval for a command; the request should still reach the TUI
 Prints how each result arrived and the daemon's log lines about it. Watches the host through
 `codex app-server proxy`, the same way axiopera reaches it.
 
-usage: python codex_host_push.py   (Windows needs pywinpty)
+usage: python codex_host_push.py   (shared daemon 0.151.0+, Windows needs pywinpty)
 """
 
 import base64
@@ -128,21 +128,16 @@ class Daemon:
         kill_tree(self.p.pid)
 
 
-def check_push(turn, marker, version):
+def check_push(turn, marker):
     items = turn["items"]
     users = [i for i in items if i["type"] == "userMessage"
              and any(marker in c.get("text", "") for c in i["content"])]
     outputs = [i for i in items if i["type"] == "functionCallOutput" and marker in i.get("output", "")]
-    release = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\+.*)?", version)
-    if release and tuple(map(int, release.groups())) >= (0, 151, 0):
-        assert not users and len(outputs) == 1, "expected a single tool output"
-        result = outputs[0]
-        assert result["namespace"] == "axiopera" and re.fullmatch(r"batch_[a-f0-9]{12}", result["name"])
-        assert len(result["output"].encode()) <= 12_000
-        return result["type"]
-    assert not outputs and len(users) == 1, "expected a single legacy message"
-    assert re.fullmatch(r"axiopera:[a-f0-9]{12}", users[0]["clientId"])
-    return users[0]["type"]
+    assert not users and len(outputs) == 1, "expected a single tool output"
+    result = outputs[0]
+    assert result["namespace"] == "axiopera" and re.fullmatch(r"batch_[a-f0-9]{12}", result["name"])
+    assert len(result["output"].encode()) <= 12_000
+    return result["type"]
 
 
 def main():
@@ -180,16 +175,16 @@ def main():
             log("the TUI started no thread; screen tail:\n" + tui.screen[-1500:])
             return
         daemon.wait_idle(tid, 1, 120)
-        log("host thread", tid)
+        log("shared daemon", daemon.version, "host thread", tid)
 
         # Idle host: the result should start a new turn.
         log("spawn alpha:", axiopera("spawn", "claude", "--tier", "read", "--model", "haiku", "--name", "alpha",
                                      "Reply with exactly ALPHA").splitlines()[-1])
         turns = daemon.wait_idle(tid, 2, 240)
         assert len(turns) == 2, "the idle push should start exactly one turn"
-        log("idle: new turn", check_push(turns[-1], "ALPHA", daemon.version))
+        log("idle: new turn", check_push(turns[-1], "ALPHA"))
 
-        # Busy host: the result should be steered into the running turn.
+        # Busy host: the result should join the running turn.
         daemon.call("turn/start", {"threadId": tid, "input": [{"type": "text", "text":
                     "Write the numbers from 1 to 400 in English words, one per line. Do not run any commands."}]})
         time.sleep(3)
@@ -197,7 +192,7 @@ def main():
                                      "Reply with exactly BRAVO").splitlines()[-1])
         turns = daemon.wait_idle(tid, 3, 300)
         assert len(turns) == 3, "the busy push should join the running turn"
-        log("busy: same turn", check_push(turns[-1], "BRAVO", daemon.version))
+        log("busy: same turn", check_push(turns[-1], "BRAVO"))
 
         # A turn started from a connection that is gone needs approval.
         other = Daemon()
