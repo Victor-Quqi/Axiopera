@@ -13,7 +13,7 @@
 | Windows 11 | [AGY 后台任务、并发审批、文件访问、只读工具与模型续接](#antigravity-cli-1517) | Antigravity CLI 1.5.17 |
 | Windows 11 | [默认 agent 的只读权限、工作区和网页搜索、冷续接](#antigravity-cli-1520) | Antigravity CLI 1.5.20 |
 | Windows 11 | [自定义 agent 配额对照、1.5.26 即时 MCP 加载、只读新建与 0.5.4 续接](#antigravity-cli-1526) | Antigravity CLI 1.5.26 |
-| Windows 11 | 任务派发、原会话冷续接、宿主 TUI 收件、原生子任务、[模型默认值与 `top` 实际画面](#pi-与-opencode-的模型和任务显示) | Pi 1.6.0、OpenCode 2.3.2、2.4.5 |
+| Windows 11 | 任务派发、Pi read/full、原会话冷续接、宿主 TUI 收件、原生子任务、[模型默认值与 `top` 实际画面](#pi-与-opencode-的模型和任务显示) | Pi 1.6.0、OpenCode 2.3.2、2.4.5 |
 | Windows 11 | [Pi 自定义配置目录的原生接管、模型配置诊断及社区插件后台子任务](#pi) | Pi 1.6.0、1.7.0 |
 | Linux，WSL2 Ubuntu 24.04 | 三家原生 Linux CLI 的端到端流程、sandbox 回连、进程组取消和 Codex 宿主推送 | Claude Code 2.1.296、Codex 0.162.1、Grok 1.0.52 |
 | Linux，WSL2 Ubuntu 24.04.4 | Pi full、OpenCode read/full 的工具、轮中追加与续接，两个原生 TUI 的忙闲收件，模型默认值与实际请求 | Pi 1.6.0、OpenCode 2.3.2 |
@@ -27,7 +27,7 @@ Windows 上，Pi 1.6.0 自带 subagent 示例、`pi-subagents` 0.89.2 和 `@tint
 
 `python spikes/pi_extensions.py <pi> host` 在 Windows 和 Linux 的真实 Pi TUI 中覆盖安装、更新、卸载、冷启动首次派发、`send` 和 `reply` 回执、忙闲收件、重载去重，以及卸载后前台等待并取回结果。Windows 上，扩展在线时模型从提醒中读到收件命令。卸载并重载后，模型从前台 `wait` 的输出读到该命令，再单独调用 `inbox`。无关对话没有收到收件指令，也没有启动 daemon。
 
-Windows 上，Pi full 和 OpenCode read/full 使用 `gpt-6.1-terra` 验证文件读取、full 写入、同会话恢复随机文件内容，以及输出原生接管命令。OpenCode 两档均验证了 Axiopera daemon 重启后的续接。另已实测 OpenCode 的取消、原生子任务唤醒和接管。
+Windows 上，Pi 1.6.0 和 1.11.0 的 read/full 使用本地模型夹具验证了 read 的读取、搜索、Axiopera 问答工具、写入和 shell 拒绝，以及 read/full 换档和冷续接。Pi full 和 OpenCode read/full 使用 `gpt-6.1-terra` 验证文件读取、full 写入、同会话恢复随机文件内容，以及输出原生接管命令。OpenCode 两档均验证了 Axiopera daemon 重启后的续接。另已实测 OpenCode 的取消、原生子任务唤醒和接管。
 
 `python spikes/pi_rpc.py <pi>` 验证模型目录、权限档位、文件写入、轮中追加、取消和原会话续接。`python spikes/opencode_managed.py <opencode>` 验证 read 的七个工具、full 的单次审批与拒绝、轮中追加、续接和取消，以及轮末的已查看标记。
 
