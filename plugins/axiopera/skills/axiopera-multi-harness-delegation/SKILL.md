@@ -1,5 +1,5 @@
 ---
-name: axiopera
+name: axiopera-multi-harness-delegation
 description: Run Claude Code, CodeBuddy CLI, Codex, Grok Build, Antigravity CLI, Pi or OpenCode v2 as sub-agents. Use for work by a different agent or model, or work that must outlive this session.
 ---
 

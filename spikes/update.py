@@ -32,7 +32,12 @@ def run(root, source):
     (root / "agent.rs").write_text("fn main() { std::thread::sleep(std::time::Duration::from_secs(600)); }\n")
     subprocess.run(["rustc", "-O", str(root / "agent.rs"), "-o", str(agent)], check=True, cwd=root)
     (home / "config.toml").write_text(f"[agents.claude]\npath = {json.dumps(str(agent))}\n", encoding="utf-8")
-    env = clean_env(AXIOPERA_HOME=str(home))
+    # Standalone skills live under the user profile, outside AXIOPERA_HOME.
+    profile = root / "profile"
+    edited = profile / ".agents/skills/axiopera-multi-harness-delegation/SKILL.md"
+    edited.parent.mkdir(parents=True)
+    edited.write_bytes(b"local instructions")
+    env = clean_env(AXIOPERA_HOME=str(home), USERPROFILE=str(profile), HOME=str(profile))
 
     def cli(*args, fails=False):
         result = subprocess.run([str(exe), "--json", "--caller", "manual:update-probe", *args], env=env, cwd=root,
@@ -59,6 +64,9 @@ def run(root, source):
         try:
             done = cli("update", "--from", str(source))
             assert done["updated"] and done["still_running"] == 1 and Path(done["path"]) == exe, done
+            assert done["skills"]["updated"] == [] and len(done["skills"]["warnings"]) == 1, done
+            assert edited.read_bytes() == b"local instructions"
+            assert list(profile.rglob("SKILL.md")) == [edited]
             assert hook.poll() is None
             assert bool(set_aside()) == (os.name == "nt"), set_aside()
         finally:

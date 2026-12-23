@@ -30,7 +30,7 @@ Axiopera 支持 Claude Code、CodeBuddy CLI、Codex、Grok Build、Antigravity C
 
 也可以运行 `cargo install axiopera --locked` 安装。
 
-之后运行 `axiopera update` 即可更新到最新版。[更新说明](docs/usage.md#更新)
+运行 `axiopera update` 更新程序和已独立安装的 Skill。从 0.5.x 或更早版本升级时，先安装新版程序，再运行一次 `axiopera update` 迁移 Skill。[更新说明](docs/usage.md#更新)
 
 **2. 安装 Skill（推荐）**
 
@@ -38,7 +38,7 @@ Axiopera 支持 Claude Code、CodeBuddy CLI、Codex、Grok Build、Antigravity C
 axiopera skill install all
 ```
 
-装好后新开会话即可使用。只给某个 agent 安装时，把 `all` 换成 `claude`、`codebuddy`、`codex`、`grok`、`agy`（Antigravity CLI）、`pi` 或 `opencode`。
+装好后新开会话即可使用 `axiopera-multi-harness-delegation`。只给某个 agent 安装时，把 `all` 换成 `claude`、`codebuddy`、`codex`、`grok`、`agy`（Antigravity CLI）、`pi` 或 `opencode`。
 
 **以下两种子任务提醒需要插件**
 

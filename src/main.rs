@@ -9,6 +9,7 @@ mod mcp;
 mod paths;
 mod platform;
 mod plugin;
+mod sha256;
 mod skill;
 mod store;
 mod top;
@@ -224,7 +225,7 @@ enum Command {
         #[command(subcommand)]
         command: SkillCommand,
     },
-    /// Replace this axiopera with the latest release. Refused while tasks are running.
+    /// Update axiopera and existing bundled skills. Running tasks block binary replacement.
     #[command(alias = "upgrade")]
     Update {
         /// Only report the installed version and the latest release.
@@ -246,6 +247,9 @@ enum SkillCommand {
         #[arg(long)]
         force: bool,
     },
+    // Invoked by the previous executable after it installs this one.
+    #[command(hide = true)]
+    Sync,
 }
 
 #[derive(Subcommand)]
@@ -383,6 +387,16 @@ async fn run(cli: Cli) -> Result<i32> {
         } => {
             not_in_task("skill install", caller.as_deref())?;
             return Ok(skill::install(host, force, cli.json));
+        }
+        Command::Skill {
+            command: SkillCommand::Sync,
+        } => {
+            not_in_task("skill sync", caller.as_deref())?;
+            if platform::self_sandboxed() {
+                bail!("{}", client::SANDBOX_HINT);
+            }
+            println!("{}", serde_json::to_string(&skill::sync())?);
+            return Ok(0);
         }
         Command::Update { check, from } => {
             not_in_task("update", caller.as_deref())?;

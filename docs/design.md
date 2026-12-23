@@ -97,6 +97,10 @@ Windows 为每个 agent 建立 `KILL_ON_JOB_CLOSE` Job，禁止 breakaway。先�
 
 新文件先复制到原文件旁边，再改名到位。Unix 直接覆盖原路径，运行旧文件的进程不受影响。Windows 不能覆盖或删除运行中的可执行文件，先把原文件改名为 `<名称>.old-<版本>`，同名文件仍被占用时加序号。`update` 结束时和 daemon 启动时删除该目录下无人运行的这类文件，只认 `<名称>.old-<版本>` 和带序号的形式，其他相近名称的文件不动。
 
+替换完成后，原进程通过新可执行文件的内部命令 `skill sync` 同步已安装的独立 Skill。这样跨版本更新采用新程序内置的内容和[历史指纹](development.md#准备发版)。程序已是最新版或比 Release 更新时，当前进程直接同步。单个宿主失败会报告警告，其他宿主继续处理，已完成的程序替换保留。
+
+同步与显式安装共用文件识别和写入逻辑。比较时把 CRLF 转为 LF。同名文件更新先写到同目录的临时文件，再改名替换。旧名迁移先确认新文件就位，再次核对旧文件内容后才删除旧文件。清理中断时，下次同步可继续。
+
 新文件改名到位前列出运行同一可执行文件的其他进程，结束时仍存活的计入 `still_running`。Windows 和 Linux 的列举包括仍在运行更早被替换文件的进程。
 
 ## 身份与 IPC
@@ -113,7 +117,7 @@ Windows 使用命名管道，启用 `PIPE_REJECT_REMOTE_CLIENTS`；首个实例�
 
 一个连接处理一个请求。CLI 发送一行 JSON，带协议版本、调用方和 cwd；`spawn`、`send`、`reply`、`models` 还带环境。daemon 输出若干行，最后一行携带退出码或错误。读取时单行超过 16 MiB 即断开连接。
 
-daemon 在受限客户端上拒绝 `spawn`、`models`、带 `--tier` 的 `send`、`gc` 和 `daemon stop`。Windows 和 macOS 客户端在启动 daemon 或执行这些命令前也检查自身是否受限，在 sandbox 中不启动 daemon：否则 daemon 及其启动的子 agent 都留在 sandbox 里，daemon 也不再把同一 sandbox 中的调用方识别为受限。子 agent 不论是否受限，都不能执行 `gc`、`daemon stop`、`skill install` 和 `plugin cleanup`，前两项由 daemon 拒绝，后两项由客户端拒绝。
+daemon 在受限客户端上拒绝 `spawn`、`models`、带 `--tier` 的 `send`、`gc` 和 `daemon stop`。Windows 和 macOS 客户端在启动 daemon 或执行这些命令前也检查自身是否受限，在 sandbox 中不启动 daemon：否则 daemon 及其启动的子 agent 都留在 sandbox 里，daemon 也不再把同一 sandbox 中的调用方识别为受限。对子 agent，daemon 一律拒绝 `gc` 和 `daemon stop`，客户端一律拒绝 `skill install`、`skill sync`、`update` 和 `plugin cleanup`。
 
 - Windows 在收到第一行数据后模拟客户端身份，用 `IsTokenRestricted` 检查令牌；读取失败也按受限处理。不使用受限令牌的用户态沙箱（如 CodeBuddy 可选的 `tsbx.dll`）无法这样识别。
 - Linux 比较对端与 daemon 的 `NoNewPrivs`、`Seccomp_filters`，任一项更高就按受限处理。已带 `NoNewPrivs` 的容器中，只叠加 Landlock 而不增加 seccomp 的限制无法这样识别。客户端不检查自身：daemon 未运行、sandbox 又允许连接 socket 并写入数据目录时，客户端会在 sandbox 中启动 daemon，例如 Grok `--sandbox workspace` 且数据目录位于工作区内；Claude 放开 Unix socket 时也会启动，但 daemon 随该条命令结束。
@@ -167,7 +171,7 @@ spawned、turn_started、steered、input_read、tool、tool_updated、said、fil
 
 1. 所有宿主都能通过 `wait` 等到更新，通过 `inbox` 领取结果。推送确认送达后才算交付。门铃和扩展提醒保留未读内容，提醒遗漏或重复时仍可按收件游标领取。
 2. 可选集成（插件、hook、skill 等）只用于加速或说明，并满足：
-   - 由用户通过该后端自己的安装机制启用，或显式执行 `axiopera skill install <宿主>` 写入 skill 文件。Axiopera 不写入用户的 agent 配置，唯一例外是用户显式执行的清理命令，它只删除本集成留下的条目。
+   - 由用户通过该后端自己的安装机制启用，或显式执行 `axiopera skill install <宿主>` 安装独立 Skill。`axiopera update` 只同步已安装且内容可识别的独立 Skill。Axiopera 不写入用户的 agent 配置，唯一例外是用户显式执行的清理命令，它只删除本集成留下的条目。
    - 移除可选集成后，宿主仍能使用自身支持的收件方式，见[宿主通知](backends.md#宿主通知)。
    - 无关会话保持安静。Codex hook 在 daemon 未启动时直接返回。Pi 扩展只在发现运行中的 daemon 后建立监听。hook 的开销见[使用文档](usage.md#skill-与-codex-插件)。
    - 默认卸载不留痕。后端机制必然留下的痕迹逐项记录位置和含义，并由清理命令移除。

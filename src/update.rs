@@ -1,4 +1,4 @@
-//! `axiopera update`: replace this executable with a release build.
+//! `axiopera update`: update the executable and existing standalone skills.
 
 use std::cmp::Ordering;
 use std::fs::{File, TryLockError};
@@ -12,7 +12,7 @@ use tokio::process::Command;
 
 use crate::client::{self, Client, Line, SANDBOX_HINT};
 use crate::ipc::{self, Request};
-use crate::platform;
+use crate::{platform, skill};
 
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 const CARGO: &str = "install with `cargo install axiopera --locked`";
@@ -94,7 +94,7 @@ pub async fn run(client: &Client, caller: String, options: Options) -> Result<i3
             let data = json!({
                 "installed": current.to_string(), "latest": found.to_string(), "updated": false,
             });
-            emit(client.json, &text, data);
+            emit(client.json, text, data, (!options.check).then(skill::sync));
             return Ok(ipc::exit::OK);
         }
         latest = Some(found);
@@ -167,8 +167,28 @@ pub async fn run(client: &Client, caller: String, options: Options) -> Result<i3
         "path": exe.to_string_lossy(),
         "still_running": stale,
     });
-    emit(client.json, &text, data);
+    // The old process still embeds the old skill. Only the new executable knows
+    // which versions it can migrate. Report a failed sync separately from the install.
+    let skills = sync_installed(&exe)
+        .await
+        .unwrap_or_else(|error| skill::Report {
+            warnings: vec![format!("could not update skills: {error:#}")],
+            ..Default::default()
+        });
+    emit(client.json, text, data, Some(skills));
     Ok(ipc::exit::OK)
+}
+
+async fn sync_installed(exe: &Path) -> Result<skill::Report> {
+    let output = Command::new(exe)
+        .args(["skill", "sync"])
+        .stdin(Stdio::null())
+        .output()
+        .await?;
+    if !output.status.success() {
+        bail!("{} skill sync exited with {}", exe.display(), output.status);
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
 }
 
 fn busy(tasks: u64) -> anyhow::Error {
@@ -183,7 +203,19 @@ fn busy(tasks: u64) -> anyhow::Error {
     )
 }
 
-fn emit(json: bool, text: &str, data: Value) {
+fn emit(json: bool, mut text: String, mut data: Value, skills: Option<skill::Report>) {
+    if let Some(skills) = skills {
+        for path in &skills.updated {
+            text.push_str(&format!("\nUpdated skill: {path}"));
+        }
+        for warning in &skills.warnings {
+            text.push_str(&format!("\nWarning: {warning}"));
+        }
+        if !skills.updated.is_empty() {
+            text.push_str("\nStart a new agent session to use the updated skill.");
+        }
+        data["skills"] = json!(skills);
+    }
     if json {
         println!("{}", json!({"text": text, "data": data}));
     } else {

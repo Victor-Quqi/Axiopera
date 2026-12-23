@@ -102,25 +102,29 @@ daemon 启动时读取配置。修改后运行 `axiopera daemon stop`，下一�
 
 skill 让 agent 在会话中首次使用 Axiopera 时运行 `axiopera guide --host <宿主>`。guide 保留通用操作，`--host` 筛选宿主专属说明。Pi 和 OpenCode 在派发或续接任务后从回执得知怎样收到更新。
 
-运行 `axiopera skill install <宿主>`，将程序内置的 [`SKILL.md`](../plugins/axiopera/skills/axiopera/SKILL.md) 离线写入下表目录，新开会话即可使用：
+运行 `axiopera skill install <宿主>`，将程序内置的 [`SKILL.md`](../plugins/axiopera/skills/axiopera-multi-harness-delegation/SKILL.md) 离线写入下表根目录下的 `axiopera-multi-harness-delegation/`，新开会话即可使用。
 
-| agent | 宿主参数 | 安装位置 |
+| agent | 宿主参数 | Skill 根目录 |
 |---|---|---|
-| CodeBuddy CLI | `codebuddy` | `~/.codebuddy/skills/axiopera/` |
-| Claude Code | `claude` | `~/.claude/skills/axiopera/` |
-| Codex | `codex` | `~/.agents/skills/axiopera/` |
-| Grok | `grok` | `~/.grok/skills/axiopera/` |
-| Antigravity CLI | `agy` | `~/.gemini/config/skills/axiopera/` |
-| Pi | `pi` | `~/.pi/agent/skills/axiopera/` |
-| OpenCode v2 | `opencode` | `~/.config/opencode/skills/axiopera/` |
+| CodeBuddy CLI | `codebuddy` | `~/.codebuddy/skills/` |
+| Claude Code | `claude` | `~/.claude/skills/` |
+| Codex | `codex` | `~/.agents/skills/` |
+| Grok | `grok` | `~/.grok/skills/` |
+| Antigravity CLI | `agy` | `~/.gemini/config/skills/` |
+| Pi | `pi` | `~/.pi/agent/skills/` |
+| OpenCode v2 | `opencode` | `~/.config/opencode/skills/` |
 
 `~` 取 Windows 的 `USERPROFILE`，其他平台取 `HOME`。命令使用表中的固定位置；自定义 skill 目录可手动复制文件。Grok 默认也读取 Claude Code 和 Codex 的上述位置，已有一份时可直接使用。
 
 `axiopera skill install all` 依次安装到表中各目录，逐项输出结果；某一项失败后继续处理其余项，最终返回非零退出码。
 
-重复安装时，内容相同则跳过；内容不同则提示加 `--force` 确认覆盖，也适用于 `all`。命令只写 `SKILL.md`，输出文件路径。`--json` 在单宿主时输出对象，`all` 时输出数组；每项包含 `host`，成功时带 `path` 和 `changed`，失败时带 `error`。删除安装目录即卸载。
+重复安装时，当前内容相同则跳过，能识别的旧版会自动更新。其他内容需要加 `--force` 才能覆盖。该选项只覆盖新名称下的 `SKILL.md`。删除对应 Skill 的子目录即可卸载。
 
-每个会话的上下文都会列出 skill 的名称和描述，约占一行。
+从 0.5.x 或更早版本升级时，先安装新版程序，再运行 `axiopera update` 迁移已安装的独立 Skill。也可以离线运行 `axiopera skill install <宿主>` 迁移指定宿主。0.6.x 和 0.7.x 会在新文件就位后删除能识别的旧版 `axiopera/SKILL.md`，仅在旧目录为空时删除目录。自行修改过的旧文件会保留并提示。按旧名称或路径禁用过 Skill 的用户需更新对应规则。
+
+`skill install --json` 在单宿主时输出对象，`all` 时输出数组。每项包含 `host`，成功时带 `path` 和 `changed`，有提示时带 `warning`，失败时带 `error`。
+
+Codex CLI 从 0.176.0 起默认只向模型列出 Skill 名称和路径。显式调用时，独立安装用 `$axiopera-multi-harness-delegation`，插件安装用 `$axiopera:axiopera-multi-harness-delegation`。保存过旧调用的提示词也需要更新。
 
 Codex 插件包含同一个 skill，另带 hook，让宿主在一轮进行中也能得知子任务的消息。装了插件就不必再复制 skill。插件不包含 `axiopera` 程序。
 
@@ -158,15 +162,15 @@ Pi TUI 可安装扩展，在当前会话收到 Axiopera 子任务的提醒。安
 
 `axiopera update` 把当前可执行文件换成最新 Release 的预编译版本，`--check` 只报告已安装版本和最新版本。Cargo 安装的可执行文件同样被替换，Cargo 记录的版本不变。Release 没有当前平台的预编译包时，改用 `cargo install axiopera --locked`。
 
-有任务在运行时命令拒绝更新。等任务结束，或用 `axiopera daemon stop --force` 中断所有会话的任务，更新后用 `send` 续接。子 agent 不能运行 `update`。
+有任务在运行时命令拒绝替换程序。等任务结束，或用 `axiopera daemon stop --force` 中断所有会话的任务，更新后用 `send` 续接。子 agent 不能运行 `update`。
 
 命令使用系统的 `curl` 和 `tar`。`curl` 按 `HTTPS_PROXY` 或 `ALL_PROXY` 使用代理；Windows 上两者都未设置时，使用系统设置中已启用的代理服务器。连不上 GitHub 时，从 [Releases](https://github.com/Victor-Quqi/Axiopera/releases) 下载当前平台的压缩包，运行 `axiopera update --from <文件>`。`--from` 也接受 axiopera 可执行文件，例如本地构建。
 
 更新前启动的 axiopera 进程继续运行旧文件，例如 Codex 插件的 hook 进程和 `axiopera top`，命令结束时报告仍在运行的数量。旧 hook 进程与新 daemon 版本不同，对应的 Codex 会话收不到工具调用后的提醒，重启会话后恢复。Windows 上旧文件以 `axiopera.exe.old-<版本>` 留在原目录，无人运行后自动删除。[替换过程](design.md#更新)
 
-`update` 只替换可执行文件。Skill 用 `axiopera skill install <宿主> --force` 更新，Codex 插件的更新见 [Skill 与 Codex 插件](#skill-与-codex-插件)，Pi 扩展的更新见 [Pi 扩展](#pi-扩展)。
+`update` 还会同步[默认目录](#skill-与-codex-插件)中已安装的独立 Skill，程序已是最新版时也会同步。它能识别最近发布的五种不同旧版内容，忽略 LF 和 CRLF 的差异。自定义文件、无法识别的版本和链接会保留并提示。同步失败时已更新的程序仍可用，处理提示后可重试。更新 [Codex 插件](#skill-与-codex-插件)和 [Pi 扩展](#pi-扩展)请使用各自的更新命令。
 
-`--json` 的 `data` 含 `installed`、`latest` 和 `updated`，替换后另有 `previous`、`path` 和 `still_running`。
+`--json` 的 `data` 含 `installed`、`latest` 和 `updated`。`updated` 只表示程序是否已替换，替换后另有 `previous`、`path` 和 `still_running`。除 `--check` 外，`skills.updated` 列出已更新或完成迁移的文件路径，`skills.warnings` 列出保留文件或同步失败的原因。
 
 ## daemon 与清理
 

@@ -30,7 +30,7 @@ Download and extract your platform's archive from [Releases](https://github.com/
 
 You can also install it with `cargo install axiopera --locked`.
 
-Later, run `axiopera update` to move to the latest release. [Updating](docs/usage.md#更新)
+Run `axiopera update` to update the executable and any standalone skills you installed. If you’re upgrading from 0.5.x or earlier, install the new executable first, then run `axiopera update` once to migrate the skill. [Updating](docs/usage.md#更新)
 
 **2. Install the skill (recommended)**
 
@@ -38,7 +38,7 @@ Later, run `axiopera update` to move to the latest release. [Updating](docs/usag
 axiopera skill install all
 ```
 
-Start a new session after installation. To install for just one agent, replace `all` with `claude`, `codebuddy`, `codex`, `grok`, `agy` (Antigravity CLI), `pi`, or `opencode`.
+Start a new session to use `axiopera-multi-harness-delegation`. To install for just one agent, replace `all` with `claude`, `codebuddy`, `codex`, `grok`, `agy` (Antigravity CLI), `pi`, or `opencode`.
 
 **These sub-task notifications require a plugin**
 
