@@ -15,7 +15,7 @@
 | `src/update.rs` | 从 Release 或本地文件替换可执行文件，调用新版本同步 Skill |
 | `scripts/release.py` | 准备发版、校验标签和打包可执行文件 |
 | `plugins/axiopera/`、`.agents/plugins/` | skill、Codex 插件和 marketplace |
-| `plugins/pi/`、`package.json` | Pi TUI 通知扩展与 Pi 包入口 |
+| `plugins/pi/`、`plugins/dsh/`、`package.json` | Pi TUI 通知扩展、DSH bundle 与 Pi 包入口 |
 | `src/platform/` | 进程树、IPC 和 sandbox 检测 |
 | `src/store.rs` | 任务存储 |
 | `src/diagnostics.rs` | 诊断日志轮转与流式裁剪 |
@@ -44,7 +44,7 @@ python scripts/test_release.py
 
 ## 准备发版
 
-用 Python 3.11 或更高版本，在带完整历史和发布标签的仓库运行 `python scripts/release.py prepare 0.6.0`，将示例版本换成目标版本。浅克隆先运行 `git fetch --unshallow --tags`。脚本同步 `Cargo.toml`、`Cargo.lock`、`package.json` 和 Codex 插件清单，生成 `src/skill-history.txt`。省略版本号时沿用 `Cargo.toml` 的版本。
+用 Python 3.11 或更高版本，在带完整历史和发布标签的仓库运行 `python scripts/release.py prepare 0.6.0`，将示例版本换成目标版本。浅克隆先运行 `git fetch --unshallow --tags`。脚本同步 `Cargo.toml`、`Cargo.lock`、`package.json`、DSH 插件包版本和 Codex 插件清单，生成 `src/skill-history.txt`。省略版本号时沿用 `Cargo.toml` 的版本。
 
 脚本按版本号从高到低读取当前提交历史中的正式发布标签，统一 LF 换行，跳过当前 Skill 和重复内容，保留此前五种内容的 SHA-256。将生成的变更与版本号一起提交。用 `python scripts/release.py check-tag v0.6.0` 校验，发布二进制和 crate 的工作流都会执行这项检查。普通构建直接读取已提交的指纹文件。
 

@@ -13,7 +13,8 @@
 | Windows 11 | [AGY 后台任务、并发审批、文件访问、只读工具与模型续接](#antigravity-cli-1517) | Antigravity CLI 1.5.17 |
 | Windows 11 | [默认 agent 的只读权限、工作区和网页搜索、冷续接](#antigravity-cli-1520) | Antigravity CLI 1.5.20 |
 | Windows 11 | [自定义 agent 配额对照、1.5.26 即时 MCP 加载、只读新建与 0.5.4 续接](#antigravity-cli-1526) | Antigravity CLI 1.5.26 |
-| Windows 11 | 任务派发、原会话冷续接、宿主 TUI 收件、原生子任务、[模型默认值与 `top` 实际画面](#pi-与-opencode-的模型和任务显示) | Pi 1.6.0、OpenCode 2.3.2、2.4.5 |
+| Windows 11 | 任务派发、Pi read/full、原会话冷续接、宿主 TUI 收件、原生子任务、[模型默认值与 `top` 实际画面](#pi-与-opencode-的模型和任务显示) | Pi 1.6.0、OpenCode 2.3.2、2.4.5 |
+| Windows 11 | [DSH 任务、后台作业和宿主收件](#deepseek-harness) | DeepSeek Harness 0.3.0-rc.4 |
 | Windows 11 | [Pi 自定义配置目录的原生接管、模型配置诊断及社区插件后台子任务](#pi) | Pi 1.6.0、1.7.0 |
 | Linux，WSL2 Ubuntu 24.04 | 三家原生 Linux CLI 的端到端流程、sandbox 回连、进程组取消和 Codex 宿主推送 | Claude Code 2.1.296、Codex 0.162.1、Grok 1.0.52 |
 | Linux，WSL2 Ubuntu 24.04.4 | Pi full、OpenCode read/full 的工具、轮中追加与续接，两个原生 TUI 的忙闲收件，模型默认值与实际请求 | Pi 1.6.0、OpenCode 2.3.2 |
@@ -27,7 +28,7 @@ Windows 上，Pi 1.6.0 自带 subagent 示例、`pi-subagents` 0.89.2 和 `@tint
 
 `python spikes/pi_extensions.py <pi> host` 在 Windows 和 Linux 的真实 Pi TUI 中覆盖安装、更新、卸载、冷启动首次派发、`send` 和 `reply` 回执、忙闲收件、重载去重，以及卸载后前台等待并取回结果。Windows 上，扩展在线时模型从提醒中读到收件命令。卸载并重载后，模型从前台 `wait` 的输出读到该命令，再单独调用 `inbox`。无关对话没有收到收件指令，也没有启动 daemon。
 
-Windows 上，Pi full 和 OpenCode read/full 使用 `gpt-6.1-terra` 验证文件读取、full 写入、同会话恢复随机文件内容，以及输出原生接管命令。OpenCode 两档均验证了 Axiopera daemon 重启后的续接。另已实测 OpenCode 的取消、原生子任务唤醒和接管。
+Windows 上，Pi 1.6.0 和 1.11.0 的 read/full 使用本地模型夹具验证了 read 的读取、搜索、Axiopera 问答工具、写入和 shell 拒绝，以及 read/full 换档和冷续接。Pi full 和 OpenCode read/full 使用 `gpt-6.1-terra` 验证文件读取、full 写入、同会话恢复随机文件内容，以及输出原生接管命令。OpenCode 两档均验证了 Axiopera daemon 重启后的续接。另已实测 OpenCode 的取消、原生子任务唤醒和接管。
 
 `python spikes/pi_rpc.py <pi>` 验证模型目录、权限档位、文件写入、轮中追加、取消和原会话续接。`python spikes/opencode_managed.py <opencode>` 验证 read 的七个工具、full 的单次审批与拒绝、轮中追加、续接和取消，以及轮末的已查看标记。
 
@@ -72,7 +73,8 @@ Windows 上，Pi full 和 OpenCode read/full 使用 `gpt-6.1-terra` 验证文件
 | [宿主通知](backends.md#宿主通知)：Codex 后台状态显示 | `status_watch_*` 测试覆盖后台状态与调用方隔离。Codex CLI 0.166.0 的 `thread/backgroundTerminals/list` 可列出 `/ps` 遗漏的任务；后台终端结束不会唤醒宿主。[启动事件去重](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server/src/bespoke_event_handling.rs#L1075)、[界面登记](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/tui/src/chatwidget/command_lifecycle.rs#L35)、[async_watcher.rs](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/unified_exec/async_watcher.rs#L155-L243) |
 | [宿主通知](backends.md#宿主通知)：Claude 内置子 agent 和 agent team teammate 空闲时能否被唤醒 | Windows、Claude Code 2.1.312。后台 `wait` 完成可唤醒内置子 agent；in-process teammate 需要前台 `wait`，空闲时 Monitor 也无法唤醒它。[claude-code#91503](https://github.com/anthropics/claude-code/issues/91503) |
 | [宿主通知](backends.md#宿主通知)：Codex 推送通道，以及 TUI 退出后会话的卸载时间 | `codex_host_push.py`；TUI 退出后的 `thread/loaded/list`，覆盖共享 daemon 0.160.0 和 `--remote` 连接的 app-server 0.164.0。[config_toml.rs](https://github.com/openai/codex/blob/c1382380de69521303b416720a52f42d51af6248/codex-rs/config/src/config_toml.rs#L346-L348)、[config_toml.rs](https://github.com/openai/codex/blob/6aaac694803004a63c6f393d153c96d22521a6b9/codex-rs/config/src/config_toml.rs#L349-L352) |
-| [宿主通知](backends.md#宿主通知)的 Codex 直推格式 | Windows，隔离目录和本地模拟模型。0.150.0 空闲时可接受空输入却忽略 `toolOutput`，`thread/turns/list` 需启用 `experimentalApi`。旧格式在空闲、忙时均可按 `clientId` 读回。0.151.0 两种状态都收到 `function_call_output`，历史记录保留名称和命名空间。[0.151.0 的转发逻辑](https://github.com/openai/codex/blob/rust-v0.151.0/codex-rs/app-server/src/request_processors/turn_processor.rs#L536-L593) |
+| [宿主通知](backends.md#宿主通知)的 Codex 直推版本下限 | Windows，隔离目录和本地模拟模型。0.150.0 可接受空输入却忽略 `toolOutput`。用 0.150.0 和 0.151.0 的代理分别连接 0.150.0 共享 daemon，空闲、忙时均提示 `wait` 和 `inbox`，宿主没有收到新消息，结果各领取一次。0.151.0 共享 daemon 空闲时开启新轮，忙时送入原轮，模型均收到 `function_call_output`，`inbox` 无重复结果。[0.151.0 的转发逻辑](https://github.com/openai/codex/blob/rust-v0.151.0/codex-rs/app-server/src/request_processors/turn_processor.rs#L536-L593) |
+| [Codex 推送与门铃](design.md#codex-推送与门铃)的升级处理 | Windows，隔离目录和本地模拟模型。重建旧版 Axiopera 的待确认批次后重启，Codex 0.150.0 和 0.151.0 均按 `clientId` 确认送达，未重复投递。0.150.0 已保存的直推目标在复查后移除，未推送的结果仍可用 `inbox` 领取。 |
 | [Codex 推送与门铃](design.md#codex-推送与门铃)的接收与去重 | Windows，Codex 0.179.0 共享 daemon 和真实模型。单条长结果截短至 11,999 字节后，模型读到末尾随机码。四条事件分三批直推，分别为 12,000、11,999 和 802 字节，模型读到全部四个随机码，每条只交付一次。空闲时开启新轮，忙时送入原轮，两次均无新增用户消息。重建已发送、未确认的批次并重启 Axiopera 后，游标前移，宿主历史中只出现一次该批次。[轮次处理](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server/src/request_processors/turn_processor.rs#L712-L788)、[默认保留策略](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/src/protocol/v2/turn.rs#L155-L162)、[TUI 回放](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/chatwidget/replay.rs#L924-L942) |
 | [工具输出长度](design.md#codex-推送与门铃) | Windows，Codex 0.179.0，本地模型端点检查实际输入。模型目录未收录的模型完整收到 12,000 字节，12,001 字节时中间被截掉。自定义更低的工具输出上限仍可触发截断。Rust 测试 `tool_output_*` 覆盖分批、标签转义、多字节文本和全文路径。[默认预算](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/models-manager/src/model_info.rs#L122)、[工具输出余量](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/utils/output-truncation/src/lib.rs#L43-L47)、[历史截断](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/context_manager/history.rs#L869-L879) |
 | [宿主通知](backends.md#宿主通知)：Codex 用户消息的 `clientUserMessageId` 按 `clientId` 读回 | `codex_client_message_id.py`，Windows、Codex 0.167.0。start、steer 和 queue 消息在轮末可按 `clientId` 逐字读回，跨进程及 resume 后仍有效。steer 刚被接受时可能尚未入列表。字段自 0.136.0 源码起存在。[turn_processor.rs](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/app-server/src/request_processors/turn_processor.rs#L618)、[thread_history.rs](https://github.com/openai/codex/blob/a956835d020762cb2b570053af06f643a11c0ecc/codex-rs/app-server-protocol/src/protocol/thread_history.rs#L517) |
@@ -175,6 +177,12 @@ Windows 11，在隔离工作区对原生 `agy acp` 实测默认 agent 与自定�
 
 Windows 上同步以 `spikes/opencode_managed.py`、`spikes/opencode_models.py` 验证 OpenCode 2.4.5 全部通过；以隔离 `AXIOPERA_HOME` 验证 `axiopera models` 在 Claude Code 2.1.337、Grok 1.0.104、AGY 1.5.26 上正常返回目录。
 
+## DeepSeek Harness
+
+Windows 上用真实 DSH 和本地模型夹具运行 `python spikes/dsh_managed.py <dsh 的 lib/bin.js>`。省略 `--tier` 或指定 `work` 时，派发在创建任务前被拒绝。`send --tier work` 也会被拒绝，原任务的档位和输入队列保持不变。探针在独立的 Web profile 下验证模型目录、按任务选模、只读工具、问答、full 档写入和命令执行、轮中输入、后台作业唤醒、取消和冷续接。取消后延迟写入未发生，续接时未消费已撤销的消息。探针会拦截并报告浏览器启动尝试。`--effort high` 到达模型请求，无效档位在推理前被拒绝。另用第二个 DSH 进程持有或续写会话，Axiopera 均在派发新输入前识别接管。
+
+在临时 Web profile 安装仓库的 DSH 插件后，由原生 PowerShell 派发 Pi read 任务。DSH 忙时在同一轮收到提醒，空闲时被唤醒，两种情况均由 `axiopera_inbox` 取回结果。Windows 默认沙箱下，派发命令使用单次提权。
+
 ## Pi 与 OpenCode 的模型和任务显示
 
 模型探针在隔离的用户目录和项目中启动原生 TUI 和 Axiopera 任务，用本机 HTTP 服务记录模型 ID、推理强度，再与 `models`、`status`、`log` 和 `inbox` 对照。Pi 和 OpenCode 均需显式指定支持的权限档位。省略 `--tier` 和指定 `work` 的四次派发均在创建任务前返回错误。
@@ -204,7 +212,10 @@ Windows 和 WSL2 Ubuntu 上均用两个延迟发现模型的 provider 复测，L
 
 模型 ID 与原生 `opencode models --standalone` 一致，每个模型的候选强度与服务目录一致。只覆盖模型、只覆盖强度、同时覆盖，以及通过 Axiopera 配置选择模型，均核对了实际请求。项目指定 `focus` 时，read 和 full 的原生会话记录均为 `focus`，请求中带有它的专属系统指令。2.3.2 的模型端点等待项目插件完成注册。Windows 上，2.4.3 的延迟插件激活期间，模型目录先返回空数组或内置模型。项目插件清单发布后，目录只列出夹具模型，显式派发使用指定模型和项目主 agent。项目没有可用模型时，查询返回空目录。[2.4.3 插件清单](https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/plugin.ts)、[2.3.2 模型端点](https://github.com/anomalyco/opencode/blob/c0ad18b402eb2827fc1ee71c171b1177b3fc02d1/packages/server/src/location.ts#L36-L50)、[TUI 模型与强度选择](https://github.com/anomalyco/opencode/blob/c0ad18b402eb2827fc1ee71c171b1177b3fc02d1/packages/tui/src/context/local.tsx#L173-L253)
 
-WSL2 Ubuntu 上将项目默认值改成 `beta/low`，再重启 daemon 续接原任务。新任务保留首轮的 `alpha/high`。用 0.5.1 发布版创建的旧任务保留首轮的 `alpha`，请求和 `status` 均省略强度。两种任务的第二轮都沿用原生会话 ID。
+Windows 上用 OpenCode 2.3.2、2.4.5 和 2.6.7 验证冷续接。将项目默认值从 `alpha/high` 改为 `beta/low`，重启 daemon 后用 Axiopera 0.6.0 开发版续接，原生会话 ID 均不变。
+
+- 0.6.0 开发版创建的任务在三个版本上都保留 `alpha/high`，实际请求与 `status` 一致，见 `opencode_models.py` 的 `resume-project` 用例。另将插件加载延迟 1.8 秒，续接后请求中仍包含原主 agent `focus` 的专属指令。
+- Axiopera 0.5.1 创建的任务在 OpenCode 2.3.2 上从 `alpha` 切到 `beta`，在 2.4.5 和 2.6.7 上仍用 `alpha`。三个版本的原生会话模型字段在续接前后均为空。
 
 ### top
 
@@ -234,7 +245,7 @@ Windows 11 和 WSL2 Ubuntu 24.04 上，版本号改为 0.5.4 的构建更新后�
 
 `python spikes/daemon_restart.py` 连续五次在 `daemon stop` 返回后立即并发启动两个客户端，核对两者都连到同一个新进程。
 
-Python 探针使用 Python 3.12 或更高版本。Pi 和 OpenCode 的 Python 探针以待测 CLI 路径为首个参数，在临时目录中使用本机模型服务，无需模型凭据。`pi_extensions.py` 的 `host` 模式使用 Git，`subagents` 模式会从 npm 下载两个固定版本的插件。`pi_watch.mjs` 只需 Node.js 24 或更高版本和编译好的 Axiopera。
+Python 探针使用 Python 3.12 或更高版本。Pi、DSH 和 OpenCode 的 Python 探针以待测 CLI 路径为首个参数，在临时目录中使用本机模型服务，无需模型凭据。`pi_extensions.py` 的 `host` 模式使用 Git，`subagents` 模式会从 npm 下载两个固定版本的插件。`pi_watch.mjs` 只需 Node.js 24 或更高版本和编译好的 Axiopera。
 
 Claude、Codex 和 Grok 探针默认查找本机 CLI，调用在线模型的用例需要已登录的 CLI 或有效模型凭据，并消耗对应额度。可用 `AXIOPERA_PROBE_CLAUDE`、`AXIOPERA_PROBE_CODEX`、`AXIOPERA_PROBE_GROK` 指定可执行文件路径。各脚本顶部列出参数。
 

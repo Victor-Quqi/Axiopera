@@ -66,7 +66,7 @@ enum Command {
         task: Vec<String>,
         #[arg(short = 'f', long = "file")]
         file: Option<PathBuf>,
-        /// Use full for Pi. OpenCode v2 accepts read or full.
+        /// Pi, DSH and OpenCode v2 require read or full.
         #[arg(long, value_enum, default_value = "work")]
         tier: Tier,
         /// Model name, passed to the agent as is.
@@ -578,6 +578,7 @@ fn guide(host: Option<Agent>, caller: &str) -> String {
             "codex" => (Agent::Codex, "Codex"),
             "agy" => (Agent::Agy, "Antigravity CLI"),
             "pi" => (Agent::Pi, "Pi"),
+            "dsh" => (Agent::Dsh, "DeepSeek Harness"),
             "opencode" => (Agent::Opencode, "OpenCode"),
             _ => (Agent::Grok, "Grok"),
         };
@@ -675,6 +676,7 @@ mod tests {
             ("grok", skill::Host::Grok),
             ("agy", skill::Host::Agy),
             ("pi", skill::Host::Pi),
+            ("dsh", skill::Host::Dsh),
             ("opencode", skill::Host::Opencode),
             ("all", skill::Host::All),
         ] {
@@ -793,6 +795,7 @@ mod tests {
             "  Codex:\n    ",
             "  Grok:\n    ",
             "  Antigravity CLI:\n    ",
+            "  DeepSeek Harness:\n    ",
         ] {
             assert_eq!(all.matches(label).count(), 1, "{label}");
         }
@@ -818,6 +821,9 @@ mod tests {
         assert!(grok.contains("`axiopera watch --caller grok:s1`"));
         assert!(!grok.contains("background command"));
         assert!(all.contains("`axiopera watch --caller grok:<session>`"));
+        let dsh = guide(Some(Agent::Dsh), "dsh:s1");
+        assert!(dsh.contains("axiopera_inbox") && dsh.contains("run_in_background"));
+        assert!(!codex.contains("axiopera_inbox"));
         for (agent, caller) in [(Agent::Pi, "pi:s1"), (Agent::Opencode, "opencode:s1")] {
             let text = guide(Some(agent), caller);
             assert!(text.contains("axiopera wait") && text.contains("axiopera inbox"));

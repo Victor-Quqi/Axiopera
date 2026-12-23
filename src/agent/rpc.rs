@@ -1,4 +1,4 @@
-//! JSON-RPC 2.0 over a child's stdio, shared by the Codex and Grok adapters.
+//! JSON-RPC 2.0 over a child's stdio, shared by the Codex, DSH and Grok adapters.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -59,9 +59,24 @@ pub struct Rpc {
 impl Rpc {
     /// Start reading `stdout`. The returned channel closes when the child's stdout does.
     pub fn start(stdout: ChildStdout, writer: Writer) -> (Rpc, mpsc::UnboundedReceiver<Incoming>) {
+        Self::start_prefixed(stdout, writer, "")
+    }
+
+    /// Mixed-output CLIs can log private startup messages alongside protocol frames.
+    pub fn start_prefixed(
+        stdout: ChildStdout,
+        writer: Writer,
+        prefix: &'static str,
+    ) -> (Rpc, mpsc::UnboundedReceiver<Incoming>) {
         let pending: Pending = Arc::default();
         let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(read_loop(stdout, pending.clone(), tx, writer.trace.clone()));
+        tokio::spawn(read_loop(
+            stdout,
+            pending.clone(),
+            tx,
+            writer.trace.clone(),
+            prefix,
+        ));
         (
             Rpc {
                 writer,
@@ -154,11 +169,15 @@ async fn read_loop(
     pending: Pending,
     tx: mpsc::UnboundedSender<Incoming>,
     trace: super::Trace,
+    prefix: &str,
 ) {
     let mut lines = super::lines(stdout);
     while let Ok(Some(line)) = lines.next_line().await {
-        trace.line("recv", &line);
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+        let Some(line) = line.strip_prefix(prefix) else {
+            continue;
+        };
+        trace.line("recv", line);
+        let Ok(msg) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         let method = msg

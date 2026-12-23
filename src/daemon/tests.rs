@@ -113,15 +113,43 @@ pub(super) async fn assert_reaped(dir: &Path) {
 }
 
 #[test]
-fn pi_and_opencode_reject_unsupported_dispatch_tiers() {
+fn dispatch_accepts_only_supported_tiers() {
     use ipc::Tier::*;
-    for (agent, allowed) in [
-        (Agent::Pi, &[Full][..]),
-        (Agent::Opencode, &[Read, Full][..]),
+    for agent in [Agent::Dsh, Agent::Pi, Agent::Opencode] {
+        assert!(check_tier(agent, Read).is_ok());
+        assert!(check_tier(agent, Full).is_ok());
+        assert!(check_tier(agent, Work).is_err());
+    }
+}
+
+#[tokio::test]
+async fn dsh_rejects_work_before_accepting_input_even_on_resume() {
+    use ipc::Tier::*;
+    for (saved, requested) in [
+        (Read, Some(Work)),
+        (Full, Some(Work)),
+        (Work, None),
+        (Work, Some(Work)),
     ] {
-        for tier in [Read, Work, Full] {
-            assert_eq!(check_tier(agent, tier).is_ok(), allowed.contains(&tier));
-        }
+        let f = fixture();
+        f.d.lock().stopping = true;
+        f.d.update("test", |task| {
+            task.agent = Agent::Dsh;
+            task.tier = saved;
+            task.session = Some("dsh-session".into());
+        });
+        let err =
+            f.d.input("codex:host", "test", "resume".into(), requested, None)
+                .await
+                .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("DSH supports --tier read and --tier full")
+        );
+        let st = f.d.lock();
+        let entry = &st.tasks["test"];
+        assert_eq!(entry.task.tier, saved);
+        assert!(entry.task.pending_inputs.is_empty() && entry.pending.is_empty());
     }
 }
 
@@ -344,7 +372,7 @@ async fn tier_changes_reject_busy_and_closed_tasks_without_accepting_input() {
             !f.d.lock().tasks["test"]
                 .pending
                 .iter()
-                .any(|m| m == "new input")
+                .any(|m| m.text() == "new input")
         );
         assert!(rx.try_recv().is_err());
     }
@@ -455,7 +483,7 @@ async fn send_without_a_tier_change_still_steers_a_running_turn() {
             let Some(Cmd::Input(input)) = rx.recv().await else {
                 panic!("expected input")
             };
-            assert_eq!(input.text, "continue");
+            assert_eq!(input.message.text(), "continue");
             input.reply.send("sent to its running turn").unwrap();
         };
         let send =
@@ -512,6 +540,7 @@ async fn native_child_inboxes_are_separate_and_the_task_session_keeps_its_identi
         (Agent::Grok, "grok"),
         (Agent::Agy, "agy"),
         (Agent::Pi, "pi"),
+        (Agent::Dsh, "dsh"),
         (Agent::Opencode, "opencode"),
     ] {
         let native = format!("task:test/{host}:native");
@@ -705,7 +734,11 @@ async fn question_receipts_match_the_task_answer_route() {
         )
         .await
         .unwrap();
-        assert!(f.d.lock().tasks["test"].pending[0].contains(&format!("Answer to question {qid}")));
+        assert!(
+            f.d.lock().tasks["test"].pending[0]
+                .text()
+                .contains(&format!("Answer to question {qid}"))
+        );
         output.clear();
         f.d.answers(caller, &mut Out::new(&mut output))
             .await
@@ -1234,10 +1267,15 @@ fn what_an_agent_says_is_logged_on_one_line() {
         "said",
         json!({"text": "Running the tests.\nThen the docs."}),
     );
+    // A late native start does not open a second turn.
+    f.d.ensure_turn(&mut f.d.lock(), "test").unwrap();
     let events = f.d.store.events("test");
     assert!(f.d.lock().tasks["test"].deliverable.is_empty());
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].kind, "turn_started");
+    assert_eq!(events[0].data["turn"], 1);
     assert_eq!(
-        render::event_line(&events[0], Agent::Codex),
+        render::event_line(&events[1], Agent::Codex),
         "[test codex] says: Running the tests. ↵ Then the docs."
     );
 }
@@ -2491,8 +2529,8 @@ async fn answers_and_their_input_are_committed_together() {
     let task = &st.tasks["test"].task;
     assert_eq!(task.pending_inputs.len(), 1);
     assert_eq!(
-        task.questions[0].answer.as_ref(),
-        task.pending_inputs.first()
+        task.questions[0].answer.as_deref(),
+        task.pending_inputs.first().map(Message::text)
     );
 }
 
@@ -2640,22 +2678,30 @@ fn failed_ledger_save_does_not_advance_in_memory_cursors() {
 }
 
 #[test]
-fn only_legacy_timeouts_are_migrated_to_resumable_tasks() {
-    let f = fixture_with(&[json!({"id":"manual"}), json!({"id":"unknown"})]);
-    for id in ["test", "manual", "unknown"] {
-        f.d.try_update(id, |t| t.status = Status::Cancelled)
-            .unwrap();
+fn restart_preserves_stopped_tasks_and_their_session_fingerprints() {
+    let fingerprint = store::Fingerprint {
+        path: "session".into(),
+        len: 7,
+        modified_ms: 10,
+    };
+    let f = fixture_with(&[
+        json!({"id":"cancelled", "status":"cancelled", "session_file":fingerprint}),
+        json!({"id":"interrupted", "status":"interrupted", "session_file":fingerprint}),
+    ]);
+    for id in ["cancelled", "interrupted"] {
+        f.d.try_emit(id, id, json!({"by":"timeout"})).unwrap();
     }
-    f.d.try_emit("test", "cancelled", json!({"by":"timeout"}))
-        .unwrap();
-    f.d.try_emit("manual", "cancelled", json!({"by":"user"}))
-        .unwrap();
     let again = Daemon::load(options(&f.home), None).unwrap();
-    assert_eq!(again.lock().tasks["test"].task.status, Status::Interrupted);
-    assert_eq!(again.lock().tasks["manual"].task.status, Status::Cancelled);
-    assert_eq!(again.lock().tasks["unknown"].task.status, Status::Cancelled);
-    let twice = Daemon::load(options(&f.home), None).unwrap();
-    assert_eq!(twice.lock().tasks["test"].deliverable.len(), 2);
+    let st = again.lock();
+    for (id, status) in [
+        ("cancelled", Status::Cancelled),
+        ("interrupted", Status::Interrupted),
+    ] {
+        let task = &st.tasks[id].task;
+        assert_eq!(task.status, status);
+        assert_eq!(task.session_file.as_ref(), Some(&fingerprint));
+        assert_eq!(again.store.events(id).len(), 1);
+    }
 }
 
 #[cfg(windows)]

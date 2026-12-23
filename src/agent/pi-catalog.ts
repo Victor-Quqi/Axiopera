@@ -1,6 +1,8 @@
 // RPC exposes a catalog snapshot. Wait for live provider extensions before selecting their models.
 import { SettingsManager, getAgentDir, resolveCliModel, VERSION } from "@earendil-works/pi-coding-agent";
-import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, Type } from "@earendil-works/pi-ai";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { resolve } from "node:path";
 
 export default function (pi) {
@@ -17,6 +19,26 @@ export default function (pi) {
       if (issue) ctx.ui.setStatus("axiopera-model-warning", issue[1]);
       let loaded;
       const settings = () => loaded ??= SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
+      if (!options.catalog) {
+        const marker = "axiopera-read";
+        const previous = options.resume && ctx.sessionManager.getBranch()
+          .findLast(entry => entry.type === "custom" && entry.customType === marker)?.data === true;
+        if (options.read) {
+          registerReadTools(pi, options, ctx.cwd);
+          const allowed = ["read", "grep", "find", "ls", "ask", "tell", "answers"];
+          pi.setActiveTools(allowed);
+          const active = pi.getActiveTools();
+          if (active.length !== allowed.length || allowed.some(name => !active.includes(name))) {
+            throw new Error("Pi did not activate the read-only tools");
+          }
+        } else if (previous) {
+          // Pi restores the last tool selection from the transcript, including read limits.
+          const defaults = settings().getDefaultTools() ?? ["read", "bash", "edit", "write"];
+          const extensions = pi.getActiveTools().filter(n => !["read", "grep", "find", "ls"].includes(n));
+          pi.setActiveTools([...new Set([...defaults, ...extensions])]);
+        }
+        if (!!previous !== options.read) pi.appendEntry(marker, options.read);
+      }
       await select(pi, ctx, options, settings);
       if (options.configured) {
         const model = ctx.modelRegistry.getAvailable().find(m => m.provider + "/" + m.id === options.configured);
@@ -27,6 +49,38 @@ export default function (pi) {
       ctx.ui.setStatus("axiopera-catalog", String(error.message));
     }
   });
+}
+
+function registerReadTools(pi, options, cwd) {
+  const bin = options.axiopera_bin;
+  const task = options.task_id;
+  if (typeof bin !== "string" || typeof task !== "string") {
+    throw new Error("read tools are missing their Axiopera identity");
+  }
+  const run = async (args, signal) => {
+    const result = await promisify(execFile)(bin, ["--caller", "task:" + task, ...args], {
+      cwd, signal,
+      timeout: 30_000,
+      windowsHide: true,
+      maxBuffer: 1_000_000,
+    });
+    return result.stdout.trim() || result.stderr.trim() || "ok";
+  };
+  const tool = (name, description, properties, args) => pi.registerTool({
+    name,
+    label: name,
+    description,
+    parameters: Type.Object(properties),
+    async execute(_toolCallId, params, signal) {
+      return {
+        content: [{ type: "text", text: await run(args(params), signal) }],
+        details: {},
+      };
+    },
+  });
+  tool("ask", "Ask the parent agent a question.", { question: Type.String() }, p => ["ask", "--", p.question]);
+  tool("tell", "Send a note to a sibling task.", { to: Type.String(), message: Type.String() }, p => ["tell", "--", p.to, p.message]);
+  tool("answers", "List answers to this task's questions.", {}, () => ["answers"]);
 }
 
 function preference(settings, model) {

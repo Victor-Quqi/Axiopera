@@ -122,13 +122,17 @@ def exercise(root, opencode, axiopera):
             if pick:
                 model, variant = pick
                 if current_model:
+                    start = len(pty.screen)
                     pty.type("/variants")
                 else:
                     pty.type("/models")
                     until(lambda: "gamma" in pty.screen.lower(), "model picker did not open")
+                    start = len(pty.screen)
                     pty.type(model)
                     until(lambda: (saved().get("recent") or [{}])[0].get("modelID") == model, "model not saved")
-                until(lambda: "selectvariant" in "".join(pty.screen.lower().split()), "variant picker did not open")
+                # A partial repaint can keep "Select" from the previous menu.
+                until(lambda: all(word in pty.screen[start:].lower() for word in ("variant", "default")),
+                      "variant picker did not open")
                 # The picker lists Default, low, high and may hide its text filter.
                 for _ in range(1 if current_model else 2):
                     pty.write("\x1b[B")
@@ -163,6 +167,7 @@ def exercise(root, opencode, axiopera):
             agent = db.execute("select agent from session_v2 where id = ?", (status["session"],)).fetchone()[0]
         compare(label + " stored primary agent", agent, primary_id)
         print(label, "wire", actual, "agent", agent, flush=True)
+        return task, status["session"]
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -209,7 +214,22 @@ def exercise(root, opencode, axiopera):
                     compare(case + " text " + name, any(line.startswith(name + " ") and
                             "effort: " + ", ".join(efforts) in line for line in lines), True)
                 check_task(case, model=native[0], effort=native[1])
-                check_task(case + "-read", tier="read", model=native[0], effort=native[1])
+                task, session = check_task(case + "-read", tier="read", model=native[0], effort=native[1])
+                if case == "project":
+                    cli("daemon", "stop", "--force", raw=True)
+                    changed = dict(project, model="fixture/beta#low")
+                    (cwd / "opencode.json").write_text(json.dumps(changed), encoding="utf-8")
+                    defaults = cli("models", "opencode")
+                    compare("changed project default", (defaults["native_model"], defaults.get("native_effort")),
+                            ("fixture/beta", "low"))
+                    cli("send", task, "resume-project", raw=True)
+                    compare("resumed model request", wire("resume-project"), expected)
+                    cli("wait", task, "--timeout", "40s", raw=True)
+                    resumed = cli("status", task)[0]
+                    compare("resumed session", (resumed["session"], resumed["turns"], resumed["status"]),
+                            (session, 2, "idle"))
+                    compare("resumed model", (resumed["actual_model"], resumed.get("actual_effort")),
+                            ("fixture/alpha", "high"))
 
             check_task("effort-only", "--effort", "low", model="beta", effort="low")
             check_task("model-only", "--model", "fixture/gamma", model="gamma", effort="high")

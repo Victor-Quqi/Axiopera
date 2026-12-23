@@ -121,7 +121,7 @@ async fn read_connection(exe: &Path, spec: &StartSpec, task: &Path) -> Result<(C
     let definition = custom.join(".agents/agents").join(format!("{name}.md"));
     let profile = task.join("agy-read-hook");
     let hook_file = profile.join(".agents/hooks.json");
-    // Resume 0.5.4 default-agent read tasks under their original hook-based policy.
+    // Until Axiopera 0.7.0, resume 0.5.4 read tasks under their original hook policy.
     if spec.resume.is_some() && !definition.try_exists()? && hook_file.try_exists()? {
         install_read_hook(&profile).context("installing AGY task read hook")?;
         let mut env = spec.env.clone();

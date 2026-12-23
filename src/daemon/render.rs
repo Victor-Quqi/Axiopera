@@ -132,6 +132,7 @@ pub fn agent_name(a: Agent) -> &'static str {
         Agent::Grok => "grok",
         Agent::Agy => "agy",
         Agent::Pi => "pi",
+        Agent::Dsh => "dsh",
         Agent::Opencode => "opencode",
     }
 }
@@ -152,7 +153,10 @@ pub fn capability_notes(agent: Agent, tier: Tier) -> Vec<String> {
         ],
         _ => Vec::new(),
     };
-    if cfg!(windows) && !matches!(agent, Agent::Codex | Agent::Agy) && tier != Tier::Full {
+    if cfg!(windows)
+        && !matches!(agent, Agent::Codex | Agent::Agy | Agent::Dsh)
+        && tier != Tier::Full
+    {
         notes.push(if agent == Agent::Codebuddy {
             "no OS sandbox on Windows by default; optional tsbx.dll sandbox uses an unrestricted token"
                 .into()
@@ -166,10 +170,12 @@ pub fn capability_notes(agent: Agent, tier: Tier) -> Vec<String> {
                 "MCP: only tools marked read-only without a destructive hint are allowed".into()
             }
             Agent::Grok | Agent::Codebuddy => "MCP: unavailable".into(),
-            Agent::Agy | Agent::Opencode => {
-                "MCP: Axiopera workspace directory listing and communication only; no shell".into()
+            Agent::Agy | Agent::Opencode | Agent::Dsh => {
+                "MCP: Axiopera workspace queries and communication only; no shell".into()
             }
-            Agent::Pi => "Pi requires --tier full".into(),
+            Agent::Pi => {
+                "Pi read mode exposes only read/search and Axiopera communication tools".into()
+            }
         });
         notes.push(match agent {
             Agent::Grok => "shell commands other than plain axiopera commands are refused".into(),

@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use super::{Daemon, agent_env};
 use crate::agent::{self, AgentEvent, Backend, StartSpec, Steer};
 use crate::ipc::Agent;
-use crate::store::{Fingerprint, Status};
+use crate::store::{Fingerprint, Message, Status};
 
 impl Daemon {
     pub(super) fn file_changed(&self, id: &str, path: &str) -> Result<()> {
@@ -42,7 +42,7 @@ pub enum Cmd {
     /// A message from the parent: steer the running turn, or start the next one.
     Input(Input),
     /// A note from a sibling: steer the running turn, or keep it for the next one.
-    Mail(String),
+    Mail(Message),
     Cancel(Cancellation),
     /// The daemon is going away; the task can be resumed later.
     Abort,
@@ -58,20 +58,20 @@ pub struct Cancellation {
 
 #[derive(Debug)]
 pub struct Input {
-    pub text: String,
+    pub message: Message,
     pub reply: oneshot::Sender<&'static str>,
 }
 
 impl Input {
-    fn queued(self) -> String {
+    fn queued(self) -> Message {
         let _ = self.reply.send("queued for a new turn");
-        self.text
+        self.message
     }
 }
 
 #[derive(Default)]
 struct InputTracking {
-    pending: BTreeMap<u64, String>,
+    pending: BTreeMap<u64, Vec<Message>>,
     serial: u64,
     grok_unconfirmed: usize,
 }
@@ -83,13 +83,13 @@ impl InputTracking {
         id: &str,
         agent: Agent,
         backend: &mut Backend,
-        inputs: &[String],
+        inputs: &[Message],
     ) -> Result<Option<&'static str>> {
-        let input = inputs.join("\n\n");
+        let input = Envelope::new(inputs);
         let queued = !backend.in_turn();
         self.serial += 1;
         if matches!(
-            backend.steer(&input, Some(self.serial)).await?,
+            backend.steer(&input.text, Some(self.serial)).await?,
             Steer::NoActiveTurn
         ) {
             return Ok(None);
@@ -97,9 +97,9 @@ impl InputTracking {
         if agent == Agent::Grok {
             self.grok_unconfirmed += 1;
         } else {
-            self.pending.insert(self.serial, input.to_string());
+            self.pending.insert(self.serial, inputs.to_vec());
         }
-        d.emit_with(id, "steered", json!({"queued": queued}), Some(&input))?;
+        input.save(d, id, "steered", json!({"queued": queued}))?;
         delivered(d, id, inputs, &[])?;
         Ok(Some(if queued {
             "queued for a following turn"
@@ -352,13 +352,12 @@ async fn drive_agent(
         d.opts.agents.get(task.agent).path.as_deref(),
         &env,
     )?;
-    // AGY restores ACP defaults, and older OpenCode sessions may lack a stored model.
-    let (model, effort) =
-        if matches!(task.agent, Agent::Agy | Agent::Opencode) && task.session.is_some() {
-            task.running_on()
-        } else {
-            (task.model.as_deref(), task.effort.as_deref())
-        };
+    // AGY can restore a conversation with ACP defaults in a fresh process.
+    let (model, effort) = if task.agent == Agent::Agy && task.session.is_some() {
+        task.running_on()
+    } else {
+        (task.model.as_deref(), task.effort.as_deref())
+    };
     let spec = StartSpec {
         task_id: id.to_string(),
         agent: task.agent,
@@ -467,6 +466,9 @@ async fn drive_agent(
                 let Some(ev) = ev else {
                     break Exit::Failed("agent event stream closed".into());
                 };
+                if !turn_open && matches!(&ev, AgentEvent::TurnStarted | AgentEvent::Approval(_) | AgentEvent::TurnEnded { .. }) {
+                    d.ensure_turn(&mut d.lock(), id)?;
+                }
                 match ev {
                     AgentEvent::Session { id: sid, file } => {
                         d.try_update(id, |t| t.session = Some(sid))?;
@@ -489,19 +491,8 @@ async fn drive_agent(
                     AgentEvent::Blocked(detail) => d.try_emit(id, "blocked", json!({"detail": detail}))?,
                     AgentEvent::Notice(text) => d.try_emit(id, "notice", json!({"text": text}))?,
                     AgentEvent::Model { model, effort } => record_model(d, id, model, effort)?,
-                    AgentEvent::TurnStarted => {
-                        turn_open = true;
-                        // Unless it is the turn we have just started.
-                        let turn = d
-                            .lock()
-                            .tasks
-                            .get(id)
-                            .filter(|e| !e.in_turn)
-                            .map(|e| e.task.turns + 1);
-                        if let Some(turn) = turn {
-                            d.try_emit(id, "turn_started", json!({"turn": turn}))?;
-                        }
-                    }
+                    // Only an explicit start promises a matching end. Background activity can stop silently.
+                    AgentEvent::TurnStarted => turn_open = true,
                     AgentEvent::Approval(a) => d.request_approval(id, a),
                     AgentEvent::TurnEnded { ok, result, mut error, usage } => {
                         if !ok && let Some(message) = error.take() {
@@ -535,7 +526,7 @@ async fn drive_agent(
                         // Codex may persist late inputs during turn cleanup without sampling
                         // again. Explicitly start a follow-up for inputs with no model response.
                         if task.agent == Agent::Codex {
-                            deferred.splice(0..0, std::mem::take(&mut tracking.pending).into_values());
+                            deferred.splice(0..0, std::mem::take(&mut tracking.pending).into_values().flatten());
                         }
                         if task.agent == Agent::Grok {
                             request!(tokio::time::sleep(GROK_GRACE));
@@ -562,7 +553,7 @@ async fn drive_agent(
                         // Keep later inputs behind an earlier one waiting for the next turn.
                         deferred.push(input.queued());
                     } else if backend.busy() {
-                        match request!(tracking.steer(d, id, task.agent, backend, std::slice::from_ref(&input.text)))? {
+                        match request!(tracking.steer(d, id, task.agent, backend, std::slice::from_ref(&input.message)))? {
                             Some(how) => {
                                 let _ = input.reply.send(how);
                             }
@@ -579,8 +570,8 @@ async fn drive_agent(
                     }
                 }
                 Some(Cmd::Mail(msg)) => {
-                    if backend.in_turn() && matches!(request!(backend.steer(&msg, None))?, Steer::Accepted) {
-                        d.emit_with(id, "steered", json!({"chars": msg.len()}), Some(&msg))?;
+                    if backend.in_turn() && matches!(request!(backend.steer(msg.text(), None))?, Steer::Accepted) {
+                        Envelope::new([&msg]).save(d, id, "steered", json!({}))?;
                         delivered(d, id, &[], &[msg])?;
                     } else {
                         keep_mail(d, id, msg);
@@ -672,6 +663,12 @@ async fn model_error(d: &Daemon, id: &str, error: String) -> String {
     if !agent::models::selection_error(&error) {
         return error;
     }
+    // An ordinary Pi catalog query loads extensions that read tasks must never start.
+    if d.lock().tasks.get(id).is_some_and(|entry| {
+        entry.task.agent == Agent::Pi && entry.task.tier == crate::ipc::Tier::Read
+    }) {
+        return format!("{error}\nPi read tasks cannot use models supplied by extensions.");
+    }
     let context = d.lock().tasks.get(id).map(|entry| {
         (
             entry.task.agent,
@@ -719,28 +716,56 @@ async fn sleep_until(deadline: Option<Instant>) {
     }
 }
 
+/// Ranges address the body in the exact UTF-8 input sent to the CLI, excluding routing headers.
+struct Envelope {
+    text: String,
+    parts: Vec<serde_json::Value>,
+}
+
+impl Envelope {
+    fn new<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Self {
+        let mut text = String::new();
+        let mut parts = Vec::new();
+        for message in messages {
+            if !parts.is_empty() {
+                text.push_str("\n\n");
+            }
+            let start = text.len();
+            text.push_str(message.text());
+            let mut part = json!({"start": start, "end": text.len()});
+            if let Message::Sent {
+                from, body, answer, ..
+            } = message
+            {
+                part["from"] = json!(from);
+                part["start"] = json!(start + body);
+                if let Some(id) = answer {
+                    part["answer"] = json!(id);
+                }
+            }
+            parts.push(part);
+        }
+        Self { text, parts }
+    }
+
+    fn save(self, d: &Daemon, id: &str, kind: &str, mut data: serde_json::Value) -> Result<()> {
+        data["chars"] = json!(self.text.len());
+        data["parts"] = self.parts.into();
+        d.emit_with(id, kind, data, Some(&self.text))
+    }
+}
+
 /// Sibling notes kept for this turn go first.
-async fn start_turn(d: &Daemon, id: &str, backend: &mut Backend, inputs: &[String]) -> Result<()> {
+async fn start_turn(d: &Daemon, id: &str, backend: &mut Backend, inputs: &[Message]) -> Result<()> {
     let mail = d
         .lock()
         .tasks
         .get(id)
         .map(|e| e.mail.clone())
         .unwrap_or_default();
-    let input = mail
-        .iter()
-        .chain(inputs)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    backend.turn(&input).await?;
-    let turn = d.lock().tasks.get(id).map_or(0, |e| e.task.turns) + 1;
-    d.emit_with(
-        id,
-        "turn_started",
-        json!({"turn": turn, "chars": input.len()}),
-        Some(&input),
-    )?;
+    let input = Envelope::new(mail.iter().chain(inputs));
+    backend.turn(&input.text).await?;
+    input.save(d, id, "turn_started", json!({}))?;
     delivered(d, id, inputs, &mail)?;
     if let Some(e) = d.lock().tasks.get_mut(id) {
         e.mail.clear();
@@ -749,7 +774,7 @@ async fn start_turn(d: &Daemon, id: &str, backend: &mut Backend, inputs: &[Strin
 }
 
 // Backend admission and saving this removal cannot be atomic: a crash between them replays input.
-fn delivered(d: &Daemon, id: &str, inputs: &[String], mail: &[String]) -> Result<()> {
+fn delivered(d: &Daemon, id: &str, inputs: &[Message], mail: &[Message]) -> Result<()> {
     d.try_update(id, |task| {
         for (queue, sent) in [
             (&mut task.pending_inputs, inputs),
@@ -839,11 +864,11 @@ fn end_turn(
 }
 
 enum Next {
-    Turn(Vec<String>),
+    Turn(Vec<Message>),
     Stop(Exit),
 }
 
-fn keep_mail(d: &Daemon, id: &str, message: String) {
+fn keep_mail(d: &Daemon, id: &str, message: Message) {
     if let Some(e) = d.lock().tasks.get_mut(id) {
         e.mail.push(message);
     }
@@ -915,6 +940,73 @@ async fn cancel(backend: &mut Backend, cause: Cancellation) -> Exit {
 mod tests {
     use super::super::tests::fixture;
     use super::*;
+
+    #[test]
+    fn a_resumed_input_keeps_each_sender_and_answer_across_retry() {
+        let f = fixture();
+        let messages = [
+            Message::Sent {
+                from: "task:peer".into(),
+                text: "note:\n颜色".into(),
+                body: 6,
+                answer: None,
+            },
+            Message::Sent {
+                from: "task:parent".into(),
+                text: "question:\n绿色".into(),
+                body: 10,
+                answer: Some("q2".into()),
+            },
+            Message::Sent {
+                from: "user".into(),
+                text: "再检查".into(),
+                body: 0,
+                answer: None,
+            },
+        ];
+        f.d.update("test", |task| {
+            task.turns = 3;
+            task.pending_mail.push(messages[0].clone());
+            task.pending_inputs.extend_from_slice(&messages[1..]);
+        });
+        let saved = f.d.store.load_all().pop().unwrap();
+        let pending = saved.pending_mail.iter().chain(&saved.pending_inputs);
+        Envelope::new(pending.clone())
+            .save(&f.d, "test", "turn_started", json!({}))
+            .unwrap();
+        Envelope::new(pending)
+            .save(&f.d, "test", "steered", json!({"queued": false}))
+            .unwrap();
+        Envelope::new(messages.iter())
+            .save(&f.d, "test", "steered", json!({"queued": true}))
+            .unwrap();
+        let events = f.d.store.events("test");
+        assert_eq!(events.len(), 3);
+        for event in events {
+            let text = std::fs::read_to_string(f.d.store.message_path("test", event.seq)).unwrap();
+            assert_eq!(text, "note:\n颜色\n\nquestion:\n绿色\n\n再检查");
+            assert_eq!(
+                event.data["turn"],
+                if event.data.get("queued") == Some(&json!(true)) {
+                    5
+                } else {
+                    4
+                }
+            );
+            let parts = event.data["parts"].as_array().unwrap();
+            let bodies: Vec<_> = parts
+                .iter()
+                .map(|part| {
+                    &text[part["start"].as_u64().unwrap() as usize
+                        ..part["end"].as_u64().unwrap() as usize]
+                })
+                .collect();
+            assert_eq!(bodies, ["颜色", "绿色", "再检查"]);
+            assert_eq!(parts[0]["from"], "task:peer");
+            assert_eq!(parts[1]["answer"], "q2");
+            assert_eq!(parts[2]["from"], "user");
+        }
+    }
 
     #[test]
     fn external_takeover_stops_the_actor_and_discards_unsent_input() {
@@ -1020,7 +1112,7 @@ mod tests {
         for text in ["first", "second"] {
             let (reply, receive) = oneshot::channel();
             tx.send(Cmd::Input(Input {
-                text: text.into(),
+                message: text.into(),
                 reply,
             }))
             .unwrap();
@@ -1530,7 +1622,7 @@ mod request_tests {
             .unwrap();
         let (reply, receive) = oneshot::channel();
         tx.send(Cmd::Input(Input {
-            text: text.into(),
+            message: text.into(),
             reply,
         }))
         .unwrap();
@@ -1873,16 +1965,26 @@ mod request_tests {
                 assert!(later.await.is_err());
             }
             let saved = f.d.store.load_all().pop().unwrap();
-            assert!(saved.pending_inputs.iter().any(|s| s == "later"));
-            assert!(saved.pending_mail.iter().any(|s| s == "later-mail"));
+            assert!(saved.pending_inputs.iter().any(|s| s.text() == "later"));
+            assert!(saved.pending_mail.iter().any(|s| s.text() == "later-mail"));
             if hang == "turn/start" {
-                assert!(saved.pending_inputs.iter().any(|s| s == "initial"));
+                assert!(saved.pending_inputs.iter().any(|s| s.text() == "initial"));
             }
             if hang == "turn/steer" {
-                assert!(saved.pending_inputs.iter().any(|s| s == "hanging-input"));
+                assert!(
+                    saved
+                        .pending_inputs
+                        .iter()
+                        .any(|s| s.text() == "hanging-input")
+                );
             }
             if hang == "mail" {
-                assert!(saved.pending_mail.iter().any(|s| s == "hanging-mail"));
+                assert!(
+                    saved
+                        .pending_mail
+                        .iter()
+                        .any(|s| s.text() == "hanging-mail")
+                );
             }
             if hang == "initialize" {
                 assert!(saved.session_file.is_none());
@@ -1935,7 +2037,7 @@ mod request_tests {
             panic!("missing Mail command");
         };
         assert!(matches!(
-            backend.steer(&text, None).await.unwrap(),
+            backend.steer(text.text(), None).await.unwrap(),
             Steer::Accepted
         ));
         delivered(&f.d, "test", &[], &[text]).unwrap();

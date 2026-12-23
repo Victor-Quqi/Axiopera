@@ -13,19 +13,11 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::models::{Catalog, Model};
-use super::{AgentEvent, Approval, Decision, Events, Proc, StartSpec, Steer};
+use super::{AgentEvent, Approval, Decision, Events, Proc, SessionTakenOver, StartSpec, Steer};
 use crate::{identity, ipc::Tier, paths};
 
-#[derive(Debug)]
-pub struct SessionTakenOver;
-
-impl std::fmt::Display for SessionTakenOver {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.write_str("OpenCode session changed outside Axiopera")
-    }
-}
-
-impl std::error::Error for SessionTakenOver {}
+const PROJECT_TIMEOUT: Duration = Duration::from_secs(20);
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Clone)]
 struct Api {
@@ -219,7 +211,7 @@ impl Api {
     }
 
     async fn models(&self, requested: Option<&str>) -> Result<Vec<Value>> {
-        tokio::time::timeout(Duration::from_secs(20), self.ready_models(requested))
+        tokio::time::timeout(PROJECT_TIMEOUT, self.ready_models(requested))
             .await
             .context("OpenCode model catalog timed out")?
     }
@@ -228,7 +220,8 @@ impl Api {
         serde_json::from_value(self.get("/api/model").await?).context("invalid OpenCode model list")
     }
 
-    async fn ready_models(&self, requested: Option<&str>) -> Result<Vec<Value>> {
+    /// OpenCode 2.3 returns the catalog as part of the readiness check.
+    async fn wait_for_project(&self) -> Result<Option<Vec<Value>>> {
         let info: Value = self
             .request(Method::GET, "/api/info", None)
             .await?
@@ -239,12 +232,10 @@ impl Api {
             .and_then(|v| v.strip_prefix("2."))
             .and_then(|v| v.split('.').next()?.parse::<u32>().ok());
         if minor.is_some_and(|v| v < 4) {
-            // The 2.3 model endpoint waits for activation itself.
-            return self.model_list().await;
+            return self.model_list().await.map(Some);
         }
         // In 2.4 both endpoints can return 200 during activation. The inventory is
         // published after the complete batch, including project providers and agents.
-        let interval = Duration::from_millis(200);
         loop {
             let plugins = self.get("/api/plugin").await?;
             if !plugins
@@ -252,9 +243,15 @@ impl Api {
                 .context("invalid OpenCode plugin list")?
                 .is_empty()
             {
-                break;
+                return Ok(None);
             }
-            tokio::time::sleep(interval).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+
+    async fn ready_models(&self, requested: Option<&str>) -> Result<Vec<Value>> {
+        if let Some(models) = self.wait_for_project().await? {
+            return Ok(models);
         }
         let requested = requested
             .and_then(|id| id.split_once('/'))
@@ -270,7 +267,7 @@ impl Api {
             if ready || tokio::time::Instant::now() >= deadline {
                 return Ok(models);
             }
-            tokio::time::sleep(interval).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
     }
 
@@ -558,7 +555,6 @@ impl OpenCode {
             .join("tasks")
             .join(&spec.task_id)
             .join("opencode-seq");
-        let models = api.models(spec.model.as_deref()).await?;
         let data = if let Some(id) = &spec.resume {
             let endpoint = format!("/api/session/{}", valid_id(id)?);
             let raw = tokio::fs::read(&checkpoint)
@@ -589,19 +585,16 @@ impl OpenCode {
                 ) == spec.cwd,
                 "OpenCode session belongs to another directory"
             );
+            // The primary agent's permissions depend on project plugin registration.
+            tokio::time::timeout(PROJECT_TIMEOUT, api.wait_for_project())
+                .await
+                .context("OpenCode project plugins timed out")??;
             let agent = api.agent(info["agent"].as_str()).await?;
             let permissions = if spec.tier == Tier::Read {
                 read_permissions(&agent["permissions"])?
             } else {
                 json!([])
             };
-            // Older sessions left the model unset. Preserve the model used by their last turn.
-            let legacy_model = spec
-                .model
-                .as_deref()
-                .filter(|_| info["model"].is_null())
-                .map(|id| model_ref(model_info(&models, id)?, spec.effort.as_deref()))
-                .transpose()?;
             if spec.tier == Tier::Read && info["permissions"] != permissions {
                 ensure!(
                     api.jobs(id).await?.is_empty(),
@@ -615,16 +608,9 @@ impl OpenCode {
                 Some(json!({"permissions":permissions})),
             )
             .await?;
-            if let Some(model) = legacy_model {
-                api.request(
-                    Method::POST,
-                    &format!("{endpoint}/model"),
-                    Some(json!({"model":model})),
-                )
-                .await?;
-            }
             info
         } else {
+            let models = api.models(spec.model.as_deref()).await?;
             let picker = ModelPicker::load(&api, models, &spec.env).await?;
             let model = picker
                 .select(spec.model.as_deref(), spec.effort.as_deref())?
@@ -1346,6 +1332,20 @@ mod tests {
             }
             server.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn project_agents_can_be_loaded_without_requesting_the_model_catalog() {
+        let (api, server) = mock_api(vec![
+            ("/api/info", 200, json!({"version":"2.4.3"})),
+            ("/api/plugin", 200, json!({"data":[]})),
+            ("/api/plugin", 200, json!({"data":[{"id":"project"}]})),
+            ("/api/agent", 200, json!({"data":[{"id":"focus"}]})),
+        ])
+        .await;
+        assert!(api.wait_for_project().await.unwrap().is_none());
+        assert_eq!(api.agent(Some("focus")).await.unwrap()["id"], "focus");
+        server.await.unwrap();
     }
 
     #[tokio::test]

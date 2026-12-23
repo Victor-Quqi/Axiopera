@@ -22,6 +22,7 @@ pub enum Host {
     Grok,
     Agy,
     Pi,
+    Dsh,
     Opencode,
     All,
 }
@@ -35,6 +36,7 @@ impl Host {
             Self::Grok => &[Agent::Grok],
             Self::Agy => &[Agent::Agy],
             Self::Pi => &[Agent::Pi],
+            Self::Dsh => &[Agent::Dsh],
             Self::Opencode => &[Agent::Opencode],
             Self::All => <Agent as clap::ValueEnum>::value_variants(),
         }
@@ -196,6 +198,7 @@ fn install_at(home: &Path, host: Agent, mode: Mode, history: &str) -> Result<Out
         Agent::Grok => ".grok",
         Agent::Agy => ".gemini/config",
         Agent::Pi => ".pi/agent",
+        Agent::Dsh => ".dsh",
         Agent::Opencode => ".config/opencode",
     };
     let skills = home.join(root).join("skills");
@@ -509,6 +512,7 @@ mod tests {
             (Agent::Grok, ".grok"),
             (Agent::Agy, ".gemini/config"),
             (Agent::Pi, ".pi/agent"),
+            (Agent::Dsh, ".dsh"),
             (Agent::Opencode, ".config/opencode"),
         ] {
             let expected = home.0.join(root).join("skills").join(NAME).join("SKILL.md");

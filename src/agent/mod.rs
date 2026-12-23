@@ -6,9 +6,10 @@ mod claude;
 mod codebuddy;
 mod codex;
 pub mod codex_remote;
+mod dsh;
 mod grok;
 mod opencode;
-pub use opencode::SessionTakenOver;
+
 pub mod models;
 pub(crate) mod pi;
 mod rpc;
@@ -280,8 +281,13 @@ fn content_text(content: &Value) -> String {
 
 /// Instructions every sub-agent gets on top of its own system prompt.
 fn protocol_text(spec: &StartSpec) -> String {
-    let ask = if matches!(spec.agent, Agent::Codex | Agent::Agy | Agent::Opencode) {
+    let ask = if matches!(
+        spec.agent,
+        Agent::Codex | Agent::Agy | Agent::Opencode | Agent::Dsh
+    ) {
         "call the `ask` tool of the axiopera MCP server"
+    } else if spec.agent == Agent::Pi && spec.tier == Tier::Read {
+        "call the ask tool"
     } else {
         "run `axiopera ask \"<question>\"`"
     };
@@ -350,6 +356,7 @@ pub enum Backend {
     Grok(grok::Grok),
     Agy(agy::Agy),
     Pi(pi::Pi),
+    Dsh(dsh::Dsh),
     Opencode(opencode::OpenCode),
 }
 
@@ -365,6 +372,7 @@ impl Backend {
             Agent::Agy => Backend::Agy(agy::Agy::start(spec, exe, events).await?),
             Agent::Grok => Backend::Grok(grok::Grok::start(spec, exe, events).await?),
             Agent::Pi => Backend::Pi(pi::Pi::start(spec, exe, events).await?),
+            Agent::Dsh => Backend::Dsh(dsh::Dsh::start(spec, exe, events).await?),
             Agent::Opencode => {
                 Backend::Opencode(opencode::OpenCode::start(spec, exe, events).await?)
             }
@@ -379,6 +387,7 @@ impl Backend {
             Backend::Agy(a) => a.turn(text).await,
             Backend::Grok(a) => a.turn(text).await,
             Backend::Pi(a) => a.turn(text).await,
+            Backend::Dsh(a) => a.turn(text).await,
             Backend::Opencode(a) => a.turn(text).await,
         }
     }
@@ -391,6 +400,7 @@ impl Backend {
             Backend::Agy(a) => a.steer(text, id).await,
             Backend::Grok(a) => a.steer(text).await,
             Backend::Pi(a) => a.steer(text, id).await,
+            Backend::Dsh(a) => a.steer(text, id).await,
             Backend::Opencode(a) => a.steer(text, id).await,
         }
     }
@@ -403,6 +413,7 @@ impl Backend {
             Backend::Agy(a) => a.interrupt().await,
             Backend::Grok(a) => a.interrupt().await,
             Backend::Pi(a) => a.interrupt().await,
+            Backend::Dsh(a) => a.interrupt().await,
             Backend::Opencode(a) => a.interrupt().await,
         }
     }
@@ -416,6 +427,7 @@ impl Backend {
             Backend::Agy(a) => a.busy(),
             Backend::Grok(a) => a.busy(),
             Backend::Pi(a) => a.busy(),
+            Backend::Dsh(a) => a.busy(),
             Backend::Opencode(a) => a.busy(),
         }
     }
@@ -429,6 +441,7 @@ impl Backend {
             Backend::Agy(a) => a.in_turn(),
             Backend::Grok(a) => a.in_turn(),
             Backend::Pi(a) => a.in_turn(),
+            Backend::Dsh(a) => a.busy(),
             Backend::Opencode(a) => a.in_turn(),
         }
     }
@@ -442,6 +455,7 @@ impl Backend {
             Backend::Agy(a) => a.has_background(),
             Backend::Grok(a) => a.has_background(),
             Backend::Pi(a) => a.has_background(),
+            Backend::Dsh(_) => false,
             Backend::Opencode(a) => a.has_background(),
         }
     }
@@ -454,6 +468,7 @@ impl Backend {
             Backend::Agy(a) => &mut a.proc,
             Backend::Grok(a) => &mut a.proc,
             Backend::Pi(a) => &mut a.proc,
+            Backend::Dsh(a) => &mut a.proc,
             Backend::Opencode(a) => &mut a.proc,
         }
     }
@@ -472,11 +487,53 @@ impl Backend {
     }
 
     pub fn stderr_tail(&mut self) -> String {
+        // DSH diagnostics can contain the private Web connection URL.
+        if matches!(self, Backend::Dsh(_)) {
+            return String::new();
+        }
         self.proc().stderr_tail()
     }
 }
 
+#[derive(Debug)]
+pub struct SessionTakenOver;
+
+impl std::fmt::Display for SessionTakenOver {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Native session changed outside Axiopera")
+    }
+}
+
+impl std::error::Error for SessionTakenOver {}
+
 // ---- process plumbing ----
+
+/// Keep per-process extensions and overlays out of the user's workspace and profile.
+struct TempFile(PathBuf);
+
+impl TempFile {
+    fn create(agent: &str, suffix: &str, bytes: &[u8]) -> Result<Self> {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!(
+            "axiopera-{agent}-{}.{suffix}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path)?;
+        let temp = Self(path);
+        file.write_all(bytes)?;
+        Ok(temp)
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Trace(Option<Arc<Mutex<TraceFile>>>);
@@ -656,6 +713,7 @@ pub fn resolve_exe(
         Agent::Grok => "grok",
         Agent::Agy => "agy",
         Agent::Pi => "pi",
+        Agent::Dsh => "dsh",
         Agent::Opencode => "opencode",
     };
     if agent == Agent::Grok {
@@ -716,6 +774,7 @@ fn npm_native(dir: &Path, agent: Agent) -> Option<PathBuf> {
         )),
         Agent::Codebuddy => modules.join("@tencent-ai/codebuddy-code/bin/codebuddy"),
         Agent::Pi => modules.join("@earendil-works/pi-coding-agent/dist/bundle/cli.js"),
+        Agent::Dsh => modules.join("@deepseek-ai/dsh/lib/bin.js"),
         Agent::Opencode => return opencode::npm_executable(&modules, arch),
         Agent::Grok | Agent::Agy => return None,
     };

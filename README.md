@@ -4,7 +4,7 @@
 
 **Lighter, more efficient, easier agent collaboration with minimal setup changes.**
 
-Axiopera connects Claude Code, CodeBuddy CLI, Codex, Grok Build, Antigravity CLI, Pi, and OpenCode v2.
+Axiopera connects Claude Code, CodeBuddy CLI, Codex, Grok Build, Antigravity CLI, Pi, DeepSeek Harness (DSH), and OpenCode v2.
 
 In Claude Code, ask:
 
@@ -40,14 +40,16 @@ axiopera skill install all
 
 Start a new session to use `axiopera-multi-harness-delegation`. To install for just one agent, replace `all` with `claude`, `codebuddy`, `codex`, `grok`, `agy` (Antigravity CLI), `pi`, or `opencode`. The standalone Codex skill goes in `~/.codex/skills/`. The Codex plugin already includes the same skill. [Install locations and migration](docs/usage.md#skill-与-codex-插件)
 
-**These sub-task notifications require a plugin**
+**These sub-task notifications require a plugin or extension**
 
 <details>
 <summary>Mid-turn updates in Codex desktop and VS Code</summary>
 
-Both clients normally notify Codex after its turn ends. With the plugin, Codex can act on sub-task updates after its next tool call returns. The regular Codex terminal already receives mid-turn updates.
+Both clients normally notify Codex after its turn ends. With the plugin, Codex can act on sub-task updates after its next tool call returns. The Codex terminal already receives mid-turn updates on a shared daemon running 0.151.0 or later.
 
-The plugin includes the skill. Run these commands, trust the plugin's hooks in Codex, then start a new session.
+**Installing the plugin’s bundled skill separately creates a duplicate.**
+
+Run these commands, trust the plugin's hooks in Codex, then start a new session.
 
 ```sh
 codex plugin marketplace add Victor-Quqi/Axiopera
@@ -55,6 +57,19 @@ codex plugin add axiopera@axiopera
 ```
 
 [Managing and removing the plugin](docs/usage.md#skill-与-codex-插件)
+
+</details>
+
+<details>
+<summary>Wake DSH Web when a task finishes</summary>
+
+To receive task notifications in DSH Web, run this from the Axiopera repository root.
+
+```sh
+dsh plugin --profile web add ./plugins/dsh
+```
+
+Delegating to DSH with `--tier read` or `--tier full` works without this plugin.
 
 </details>
 

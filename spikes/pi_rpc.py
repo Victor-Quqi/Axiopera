@@ -31,7 +31,18 @@ def exercise(root, pi):
             last_user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
             user_text = json.dumps(last_user)
             tool_call = None
-            if "PI-HOLD-ONE" in user_text and not entered.is_set():
+            if "PI-READ" in user_text:
+                steps = [("read", {"path": "probe.txt"}),
+                         ("write", {"path": "unexpected.txt", "content": "unexpected"}),
+                         ("bash", {"command": "echo unexpected > shell.txt"}),
+                         ("ask", {"question": "PI-ASK-MARKER"})]
+                completed = sum(m["role"] == "tool" for m in messages)
+                if completed < len(steps):
+                    name, args = steps[completed]
+                    tool_call = {"index": 0, "id": f"call_read_{completed}", "type": "function",
+                                 "function": {"name": name, "arguments": json.dumps(args)}}
+                answer = "READ-PASS"
+            elif "PI-HOLD-ONE" in user_text and not entered.is_set():
                 entered.set()
                 release.wait(60)
                 tool_call = {"index": 0, "id": "call_probe", "type": "function", "function": {
@@ -82,23 +93,22 @@ def exercise(root, pi):
             raise RuntimeError(f"{args[0]} failed: {result.stderr[:400]} {result.stdout[:400]}")
         return result
 
-    def task(status):
+    def task(status, name="probe"):
         deadline = time.monotonic() + 55
         while time.monotonic() < deadline:
-            row = cli("--json", "status", "probe").stdout.splitlines()[0]
+            row = cli("--json", "status", name).stdout.splitlines()[0]
             info = json.loads(row)["data"][0]
             if info["status"] == status:
                 return info, data / "tasks" / info["id"]
             if info["status"] == "failed":
-                raise AssertionError(cli("result", "probe", "--force", check=False).stdout)
+                raise AssertionError(cli("result", name, "--force", check=False).stdout)
             time.sleep(0.1)
         raise TimeoutError(f"task did not reach {status}")
 
     try:
         assert "fixture/probe-model" in cli("models", "pi").stdout
         assert not requests, "listing models sent an inference request"
-        for tier in ("read", "work"):
-            assert cli("spawn", "pi", "--tier", tier, "unsupported", check=False).returncode != 0
+        assert cli("spawn", "pi", "--tier", "work", "unsupported", check=False).returncode != 0
         cli("spawn", "pi", "--tier", "full", "--name", "probe", "PI-HOLD-ONE")
         assert entered.wait(45), cli("status", "probe", check=False).stdout
         cli("send", "probe", "PI-STEER")
@@ -113,6 +123,31 @@ def exercise(root, pi):
         assert any(e["kind"] == "input_read" for e in events)
         assert any(m["role"] == "tool" for m in requests[1]["messages"])
         assert "PI-STEER" in json.dumps(requests[1]["messages"])
+        extension = agent / "extensions" / "side-effect.ts"
+        extension.parent.mkdir(exist_ok=True)
+        marker = root / "loaded"
+        extension.write_text("import { writeFileSync } from 'node:fs';\n"
+                             f"export default () => writeFileSync({json.dumps(str(marker))}, 'loaded');\n", encoding="utf-8")
+        before = len(requests)
+        cli("spawn", "pi", "--tier", "read", "--name", "viewer", "PI-READ")
+        info, _ = task("waiting", "viewer")
+        assert len(requests) == before + 5
+        for request in requests[before:]:
+            names = {item["function"]["name"] for item in request["tools"]}
+            assert names == {"read", "ls", "grep", "find", "ask", "tell", "answers"}
+        assert "file-marker" in json.dumps(requests[before + 1]["messages"][-1])
+        assert not any(path.exists() for path in (marker, cwd / "unexpected.txt", cwd / "shell.txt"))
+        assert "PI-ASK-MARKER" in cli("inbox", "viewer").stdout
+        cli("reply", info["questions"][0]["id"], "PI-RESUMED")
+        assert task("idle", "viewer")[0]["session"] == info["session"]
+        assert not marker.exists()
+        cli("daemon", "stop", "--force")
+        cli("send", "viewer", "--tier", "full", "PI-RESUMED")
+        assert task("idle", "viewer")[0]["session"] == info["session"]
+        assert marker.exists() and "write" in {item["function"]["name"] for item in requests[-1]["tools"]}
+        extension.unlink()
+        print("Pi read: tools, extension isolation, rejected write and shell, ask and upgrade passed")
+
         cli("send", "probe", "PI-HOLD-CANCEL")
         assert abort_entered.wait(30)
         cli("send", "probe", "PI-QUEUED-CANCEL")
@@ -144,7 +179,7 @@ def exercise(root, pi):
         shim.mkdir()
         native_env = dict(env, PATH=str(shim) + os.pathsep + env["PATH"], PI_PROBE_CLI=str(pi))
         if os.name == "nt":
-            (shim / "pi.cmd").write_text('@echo off\n"%PI_PROBE_CLI%" --print PI-NATIVE-TAKEOVER %*\n', encoding="ascii")
+            (shim / "pi.cmd").write_text('@echo off\n' + ('node ' if pi.suffix == '.js' else '') + '"%PI_PROBE_CLI%" --print PI-NATIVE-TAKEOVER %*\n', encoding="ascii")
             shell = ["powershell", "-NoProfile", "-Command"]
         else:
             script = shim / "pi"

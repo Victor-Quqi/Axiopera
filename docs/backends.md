@@ -13,8 +13,13 @@
 | Codex | `read-only`，`never`，reviewer 为 `user` | `workspace-write`，`on-request`，reviewer 为 `auto_review` | `danger-full-access`，`on-request`，reviewer 为 `user` |
 | Grok Build | ask 模式，移除写入、子 agent、工作流、定时任务、媒体生成和 MCP 入口 | `autoMode:true`、`yoloMode:false` | `yoloMode:true` |
 | Antigravity CLI | 任务专用只读 agent，仅声明 `read_file`、`search_web` 并关闭个人 MCP 继承，搭配 Axiopera 工作区列目录、搜索与任务通信 MCP；0.5.4 创建的默认 agent 只读任务续接时沿用其 `PreToolUse` hook | 原生 `--sandbox` 和 `auto` 模式 | 原生 `--dangerously-skip-permissions` |
-| Pi | 不支持 | 不支持 | Pi RPC，沿用本机工具和扩展 |
+| Pi | `read`、`grep`、`find`、`ls` 和 Axiopera 通信工具 | 不支持 | Pi RPC，沿用本机工具和扩展 |
+| DSH | `read-only`，只开放读取、搜索和 Axiopera MCP 工具 | 不支持 | `danger-full-access`，审批策略为 `never` |
 | OpenCode v2 | 原生 read、glob、grep 和 Axiopera MCP 通信、目录工具 | 不支持 | 原生主 agent，使用其权限和项目规则，单次审批转给调用方 |
+
+Pi read 禁用用户扩展和 MCP，只加载 Axiopera 的 RPC 扩展，提供 `ask`、`tell`、`answers`。扩展注册的模型仅在 full 可用。读取范围取决于进程的文件权限，`find` 依赖 `fd`。
+
+DSH 使用 `standard` preset。read 保留 `read`、`read_image`、`glob`、`grep`，另有 Axiopera 的工作区查询和通信工具。full 允许文件编辑、原生 shell、后台作业、Skill、待办和网页读取。托管任务关闭原生子代理、定时任务、插件管理和额外 MCP。切换档位时先恢复会话，再按新档位设置权限和工具范围。
 
 OpenCode 从 full 降为 read 前须等原生后台任务结束。适配器给已有原生子会话关闭工具权限，并对主会话应用 read 规则。
 
@@ -67,7 +72,7 @@ read 档按上述只读规则裁决，其他需要批准的请求直接拒绝。
 
 CodeBuddy 和 Claude 的其他 control request 返回 unsupported。Codex 的 MCP elicitation 返回 decline，`requestUserInput` 返回空 answers。Grok 其他请求直接拒绝。上述情况均记为 `blocked`，由轮末汇总。
 
-托管 Pi 扩展的选择、确认、输入和编辑对话框，以及 OpenCode 的交互表单，均由适配器取消并记为 `blocked`。向父会话提问时，Pi 子任务运行 `axiopera ask`，OpenCode 子任务可调用 MCP 的 `ask` 工具。
+托管 Pi 扩展的选择、确认、输入和编辑对话框，以及 OpenCode 的交互表单，均由适配器取消并记为 `blocked`。向父会话提问时，Pi full 运行 `axiopera ask`，Pi read 调用 `ask` 工具，DSH 和 OpenCode 调用 MCP 的 `ask` 工具。
 
 Codex decline 不能带拒绝理由，适配器另用 steer 送入理由。Grok 通过 `_meta.followup_message` 传理由。各家要求持久化规则的批准选项均不使用。
 
@@ -79,7 +84,7 @@ AGY 在任务进程内创建或恢复 ACP 会话，注册任务专用 stdio MCP�
 
 ## 可执行文件与配置继承
 
-显式 `agents.<name>.path` 优先。Grok 其次查找 `GROK_HOME/bin`，省略 home 时使用 `~/.grok/bin`；其他情况查调用方 PATH。Windows 在 PATH 下寻找 `.exe`，遇到 Claude、Codex 和 OpenCode 的 npm `.cmd` 入口时，按包布局定位原生 `.exe`。CodeBuddy 在 Windows 上通过调用方 PATH 中的 Node（>=18.20.8）启动 npm 包的 `bin/codebuddy`。PATH 查找失败后，Windows 查 `%LOCALAPPDATA%\CodeBuddy\bin\codebuddy.exe`，Unix 查 `~/.local/bin/codebuddy`。Pi 的 npm 入口使用调用方 PATH 中的 Node 运行包内脚本。Unix 使用 PATH 中的命令。
+显式 `agents.<name>.path` 优先。Grok 其次查找 `GROK_HOME/bin`，省略 home 时使用 `~/.grok/bin`；其他情况查调用方 PATH。Windows 在 PATH 下寻找 `.exe`，遇到 Claude、Codex 和 OpenCode 的 npm `.cmd` 入口时，按包布局定位原生 `.exe`。CodeBuddy 在 Windows 上通过调用方 PATH 中的 Node（>=18.20.8）启动 npm 包的 `bin/codebuddy`。PATH 查找失败后，Windows 查 `%LOCALAPPDATA%\CodeBuddy\bin\codebuddy.exe`，Unix 查 `~/.local/bin/codebuddy`。Pi 和 DSH 的 npm 入口使用调用方 PATH 中的 Node 运行包内脚本。Unix 使用 PATH 中的命令。
 
 子 agent 使用原生 CLI 的登录、模型、MCP 和规则配置。Axiopera 不写入用户的 agent 配置，只通过单次参数及线程配置覆盖需要的选项：
 
@@ -94,7 +99,9 @@ CodeBuddy 通过 `initialize` 取 `currentModelId` 与模型列表，再通过 `
 
 Pi 和 OpenCode 的模型 ID 都使用 `provider/model`。Pi 从 RPC 读取模型和思考档位，在托管进程中等待支持动态发现的 provider 刷新目录，最终选择取自 `get_state`。`models.json` 读取失败、JSON 语法有误或字段不符合 schema 时，模型查询和任务日志显示错误类别，其他可用模型仍可派发。RPC 启动失败时，错误会从标准错误中提取可识别的模型选择诊断。OpenCode 拒绝已禁用的模型时会给出完整 ID。
 
-OpenCode 2.4 系列冷启动时可能先列出内置模型，Axiopera 等待项目插件清单发布，再选取主 agent 和模型。显式模型暂缺时会限时复查。新会话依次考虑主 agent 指定的模型、项目模型、TUI 最近使用的模型和目录中的可用模型。所选模型的 variant 优先取 TUI 为它保存的值，再取主 agent 或项目为该模型指定的值。显式 `--effort` 优先，`--effort default` 可清除本次派发的 variant。OpenCode 在建会话时保存模型与 variant，续接使用该会话的选择。[默认值的实测对照](verification.md#pi-与-opencode-的模型和任务显示)
+DSH 读取 Web profile 的模型目录。显式指定模型时使用 `provider/model`，无歧义时也接受短 ID。推理档位取自该模型的 `reasoning.efforts`。选择只作用于任务会话。
+
+OpenCode 2.4 系列冷启动时可能先列出内置模型，Axiopera 等待项目插件清单发布，再选取主 agent 和模型。显式模型暂缺时会限时复查。新会话依次考虑主 agent 指定的模型、项目模型、TUI 最近使用的模型和目录中的可用模型。所选模型的 variant 优先取 TUI 为它保存的值，再取主 agent 或项目为该模型指定的值。显式 `--effort` 优先，`--effort default` 可清除本次派发的 variant。新建会话时保存模型与 variant，续接时沿用。旧会话未保存模型时，由 OpenCode 选择，可能随项目默认值变化。[默认值的实测对照](verification.md#pi-与-opencode-的模型和任务显示)
 
 AGY 1.5.11 的 `agy acp` 新会话和交互终端可能使用不同的默认模型与强度。新任务只取终端设置 `~/.gemini/antigravity-cli/settings.json` 的 `model` 字段，在当前 ACP 返回的 `availableModels` 中匹配标签或 ID，通过 `session/set_model` 选中包含强度的组合。终端偏好缺失、匹配不到唯一选项或被 ACP 拒绝时，派发和查询均沿用 ACP 默认值，显式指定的模型和强度仍按请求设置。`axiopera models agy` 先记录默认值，再在同一个临时会话中逐个选择模型，读取各自的 `thought_level` 菜单。查询结束后关闭会话，全程不发送提示词。AGY 跨进程续接时可能恢复成 ACP 的默认值，适配器会重新应用任务记录中上次实际使用的模型和强度。
 
@@ -113,6 +120,8 @@ CodeBuddy 用 stream-json 的 `user` 开轮，收到 `system/init` 后登记会�
 Pi 用 RPC 的 `prompt` 开轮，运行中追加消息用 `streamingBehavior:"steer"`。取消时清空待投队列并中断执行。原生会话 ID 和 JSONL 路径取自 `get_state`。托管 Pi 根据两款[已验证的 subagent 插件](verification.md#依据)返回的任务 ID 和完成消息跟踪后台工作，保留进程并记录插件唤醒后的下一轮。
 
 Pi 任务冷续接时沿用上次的自定义配置目录，调用方可显式指定新目录。`detach` 通过实际会话文件接管，Pi 1.7 起使用 `--agent-dir` 指向当前配置目录，更早版本使用 `PI_CODING_AGENT_DIR`。
+
+DSH 每次执行启动独立的 Web 进程。临时 `--patch` 关闭浏览器启动模块，服务只监听回环地址的随机端口。Axiopera 通过标准输入输出与进程内插件通信。轮中输入用 `steer`，收到对应 `user/message` 才确认已读。最后一个后台作业结束并完成自动唤醒后，Axiopera 才交付最终结果。取消时同时中断模型、停止所属作业、移除本任务尚未消费的原生输入。
 
 OpenCode v2 每项任务使用带随机密码的本机私有服务。首次提示前订阅 `/api/event`，随后按会话 ID 处理事件。轮中消息以独立 ID 入队，后端将其投递并开启模型步骤时确认已读。原生 shell 的 `OPENCODE_SESSION_ID` 和 MCP 调用的 `ai.opencode/sessionID` 用于区分主会话与原生子会话。后台子任务或 shell 仍在运行时保留服务。
 
@@ -167,9 +176,11 @@ CodeBuddy、Codex、Grok、AGY 和 OpenCode 的原生子会话，以及 Pi 自�
 | Claude Code，含 VS Code 扩展 | 自动开启一轮 | 下一次工具调用前送达 | 后台运行 `wait`，退出后 `inbox` |
 | AGY | 后台 `wait` 完成后自动开新一轮 | 可在当前命令结束后、下一项工作开始前调用 `inbox` | 后台运行 `axiopera wait`，收到完成消息后运行 `axiopera inbox` |
 | Grok | 自动开启一轮 | 用 monitor 时下一次工具调用后送达；后台命令等本轮结束 | 用 monitor 运行 `watch`，再 `inbox` |
-| Codex TUI | 自动开启一轮 | 送入当前轮 | 共享 daemon 直推 |
+| Codex TUI，共享 daemon 0.151.0 及以上 | 自动开启一轮 | 送入当前轮 | 工具输出直推 |
 | Codex 桌面端、VS Code 扩展 | 约 10 秒内开启一轮 | 默认等本轮结束；启用[插件](usage.md#skill-与-codex-插件) hook 后，下一次工具调用后提醒 | 门铃，插件 hook |
 | 其他 Codex 会话 | 不唤醒 | 不送达 | 轮询 `wait`，再 `inbox` |
+| DSH Web，已装[宿主插件](usage.md#dsh-web) | 自动开启一轮 | 送入当前轮 | `axiopera_inbox` 收件 |
+| DSH Web，未装插件 | 后台 `wait` 完成后唤醒 | 后台作业通知 | shell 需要能连接 daemon |
 | Pi TUI，扩展已连上当前 daemon | 自动开启一轮 | 下一次工具返回后送达 | [Pi 扩展](usage.md#pi-扩展)提醒后运行 `inbox` |
 | Pi TUI，未连接通知扩展 | 等下一次输入 | 前台 `wait` 可等到更新 | 需要子任务消息才能继续时运行 `wait`，有消息时按输出提示运行 `inbox` |
 | OpenCode v2 TUI，shell 支持 `background: true` | 后台 `wait` 完成时自动开启一轮 | shell 完成消息进入会话 | 多项任务共用一条后台 `axiopera wait`，完成通知内会提示 `inbox` |
@@ -183,10 +194,9 @@ Claude 和 Grok 由宿主进程在后台命令退出时唤醒，与界面无关�
 
 经 ssh 等调用另一台机器上的 Axiopera 时（见[指定调用方](usage.md#指定调用方)），Claude 的后台 `wait` 和 Grok monitor 中的 `watch` 仍由本机宿主运行，送达方式与本机相同。Codex 的推送、门铃和插件 hook 都要求 daemon 与 Codex 会话在同一台机器上，跨机器时只能轮询 `wait` 和 `inbox`。远端 daemon 收到 `codex:` 调用方的 `spawn` 时仍在远端查找该会话：远端没有 Codex 时回执称找不到 Codex，有 Codex 时先后查询共享 daemon 和私有 app-server，各最多等 5 秒，再回落到轮询。
 
-Codex 交互式会话挂在用户级 app-server daemon 上时，Axiopera 经 `codex app-server proxy` 连接其 WebSocket JSON-RPC，用 `thread/loaded/list` 确认会话已加载。直推包含正文，无需插件或另调 `inbox`。发送格式取决于 `initialize` 返回的 `userAgent` 中的服务端版本。
+Codex 终端直推要求共享 app-server daemon 0.151.0 或更高版本。Axiopera 经 `codex app-server proxy` 连接共享 daemon，用 `thread/loaded/list` 确认会话已加载，版本取自 `initialize` 返回的 `userAgent`。版本过低或无法识别时，派发回执提示用 `wait` 和 `inbox` 收件。
 
-- Codex 0.151.0 起，Axiopera 以空 `input` 和 `toolOutput` 调用 `turn/start`。Codex 将工具输出送入当前轮，空闲时开启一轮。压缩时按普通工具输出处理。TUI 可能不显示正文。
-- 较早或无法识别版本的 daemon 沿用用户消息。忙时用 `turn/steer`，空闲时用 `turn/start`。0.150.0 的 `thread/turns/list` 需要在握手中声明 `experimentalApi`。
+直推以空 `input` 和 `toolOutput` 调用 `turn/start`，正文直接送入当前轮，空闲时开启一轮，无需插件或另调 `inbox`。压缩时按普通工具输出处理。TUI 可能不显示正文。
 
 `codex exec`、`--no-daemon`、带 `-c` 配置覆盖（Codex 0.164 起只开关 feature 的除外，未实测）、Windows 管理员终端中的会话不在该 daemon 上。桌面端和 VS Code 扩展的会话也不在，它们各自以 stdio 启动私有 app-server。
 

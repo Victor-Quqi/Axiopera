@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{BufReader, Lines};
 use tokio::process::ChildStdout;
@@ -14,7 +14,7 @@ use tokio::process::ChildStdout;
 use super::Proc;
 use crate::ipc::Agent;
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Catalog {
     pub models: Vec<Model>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,7 +34,7 @@ pub struct Catalog {
     pub configured_effort: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Model {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -398,6 +398,7 @@ pub async fn query(
     timeout: Duration,
 ) -> Result<Catalog> {
     let args: Vec<String> = match agent {
+        Agent::Dsh => return super::dsh::query(exe, cwd, env, timeout).await,
         Agent::Pi => return super::pi::query(exe, cwd, env, configured_model, timeout).await,
         Agent::Opencode => {
             return super::opencode::query(exe, cwd, env, configured_model, timeout).await;
@@ -496,7 +497,9 @@ async fn discover(
 ) -> Result<Catalog> {
     let mut catalog = Catalog::default();
     match agent {
-        Agent::Pi | Agent::Opencode => bail!("this backend has a dedicated model query"),
+        Agent::Pi | Agent::Opencode | Agent::Dsh => {
+            bail!("this backend has a dedicated model query")
+        }
         Agent::Codebuddy => {
             proc.stdin.send(&json!({"type":"control_request","request_id":"init","request":{"subtype":"initialize","hasPrompt":false}})).await?;
             let init = claude_response(proc, lines, "init")
@@ -830,7 +833,9 @@ fn parse_models(agent: Agent, value: &Value) -> Result<Vec<Model>> {
                 Agent::Claude => ("value", "displayName", row.get("supportedEffortLevels")),
                 Agent::Codex => ("model", "displayName", row.get("supportedReasoningEfforts")),
                 Agent::Agy => ("value", "name", None),
-                Agent::Opencode | Agent::Pi => bail!("this backend has a dedicated model parser"),
+                Agent::Opencode | Agent::Pi | Agent::Dsh => {
+                    bail!("this backend has a dedicated model parser")
+                }
                 Agent::Grok => ("modelId", "name", row["_meta"].get("reasoningEfforts")),
             };
             let id = string(row, id_key)

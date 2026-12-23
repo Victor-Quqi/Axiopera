@@ -27,7 +27,7 @@ use crate::identity;
 use crate::ipc::{self, Agent, Envelope, ErrorCode, Reply, Request};
 use crate::paths;
 use crate::platform;
-use crate::store::{self, Event, Ledger, Status, Store, Task};
+use crate::store::{self, Event, Ledger, Message, Status, Store, Task};
 use push::Reach;
 
 pub use task::Cmd;
@@ -199,9 +199,9 @@ struct Entry {
     /// Caller environment for starting the agent. Kept in memory only.
     env: Option<Vec<(String, String)>>,
     /// Input for the next turn when no actor can take it right now.
-    pending: Vec<String>,
+    pending: Vec<Message>,
     /// Notes from siblings, read at the start of its next turn; they do not start one.
-    mail: Vec<String>,
+    mail: Vec<Message>,
     /// Events for `inbox`, in order.
     deliverable: Vec<Event>,
     approval_events: HashMap<String, Vec<usize>>,
@@ -371,10 +371,9 @@ impl Daemon {
         let store = Store::new(&opts.home);
         let mut ledger = Ledger::load(&opts.home)?;
         let mut tasks = HashMap::new();
-        let mut recovered_timeouts = Vec::new();
         let mut seq = 0;
         let (loaded, mut errors) = store.recover_tasks()?;
-        for mut task in loaded {
+        for task in loaded {
             let mut deliverable = Vec::new();
             if let Some(warning) = store
                 .recover_events(&task.id, |event| {
@@ -389,26 +388,6 @@ impl Daemon {
                     "recovering {}: {warning}; original event log retained",
                     task.id
                 ));
-            }
-            if task.status == Status::Cancelled
-                && deliverable
-                    .iter()
-                    .rev()
-                    .find(|e| matches!(e.kind.as_str(), "cancelled" | "interrupted"))
-                    .is_some_and(|e| {
-                        e.kind == "cancelled"
-                            && e.data.get("by").and_then(Value::as_str) == Some("timeout")
-                    })
-            {
-                let previous_fingerprint = task.session_file.take();
-                task.status = Status::Interrupted;
-                if let Err(e) = store.save(&task) {
-                    errors.push(format!("recovering timed out task {}: {e:#}", task.id));
-                    task.status = Status::Cancelled;
-                    task.session_file = previous_fingerprint;
-                } else {
-                    recovered_timeouts.push(task.id.clone());
-                }
             }
             deliverable.sort_by_key(|event| event.seq);
             let entry = Entry {
@@ -473,9 +452,6 @@ impl Daemon {
         };
         for error in errors {
             d.log(&error);
-        }
-        for id in recovered_timeouts {
-            d.emit(&id, "interrupted", json!({"reason": "recovered a task cancelled by a previous timeout", "by": "timeout"}));
         }
         // Whatever was running when the last daemon died has lost its process.
         let ids: Vec<String> = {
@@ -564,8 +540,43 @@ impl Daemon {
         }
     }
 
-    fn emit_with(&self, task: &str, kind: &str, data: Value, message: Option<&str>) -> Result<()> {
+    // An adapter may first report an automatic wake as output, or report only its result.
+    fn ensure_turn(&self, st: &mut State, task: &str) -> Result<()> {
+        if let Some(entry) = st.tasks.get(task).filter(|e| !e.in_turn) {
+            let turn = entry.task.turns + 1;
+            self.append_event(st, task, "turn_started", json!({"turn": turn}), None)?;
+        }
+        Ok(())
+    }
+
+    fn emit_with(
+        &self,
+        task: &str,
+        kind: &str,
+        mut data: Value,
+        message: Option<&str>,
+    ) -> Result<()> {
         let mut st = self.lock();
+        if matches!(kind, "tool" | "said") {
+            self.ensure_turn(&mut st, task)?;
+        }
+        if message.is_some() {
+            let entry = &st.tasks[task];
+            // The adapter can queue an input while the actor still has a turn end to process.
+            data["turn"] =
+                json!(entry.task.turns + 1 + u32::from(entry.in_turn && data["queued"] == true));
+        }
+        self.append_event(&mut st, task, kind, data, message)
+    }
+
+    fn append_event(
+        &self,
+        st: &mut State,
+        task: &str,
+        kind: &str,
+        data: Value,
+        message: Option<&str>,
+    ) -> Result<()> {
         st.seq += 1;
         let event = Event {
             seq: st.seq,
@@ -614,13 +625,6 @@ impl Daemon {
                             };
                         }
                     } else {
-                        // A turn the agent started by itself that its adapter did not report.
-                        if !entry.in_turn {
-                            entry.in_turn = true;
-                            entry.turn_started_ms = event.ts;
-                            entry.tool_calls = 0;
-                            entry.turn_failed = false;
-                        }
                         let call = match (field("name"), field("detail")) {
                             (name, "") => name.to_string(),
                             (name, detail) => format!("{name}: {detail}"),
@@ -914,7 +918,7 @@ impl Daemon {
                         agent,
                         &cwd,
                         &env.env.unwrap_or_default(),
-                        Duration::from_secs(20),
+                        Duration::from_secs(if agent == Agent::Dsh { 45 } else { 20 }),
                     )
                     .await?;
                 let (text, filtered) =
@@ -1219,7 +1223,7 @@ impl Daemon {
                 delivered: 0,
                 changed_files: Vec::new(),
                 questions: Vec::new(),
-                pending_inputs: vec![s.task.clone()],
+                pending_inputs: vec![Message::Plain(s.task.clone())],
                 pending_mail: Vec::new(),
                 stalled: false,
                 detached: false,
@@ -1241,7 +1245,7 @@ impl Daemon {
                 actor: None,
                 releasing: false,
                 env: Some(env),
-                pending: vec![s.task.clone()],
+                pending: vec![Message::Plain(s.task.clone())],
                 mail: Vec::new(),
                 deliverable: Vec::new(),
                 approval_events: HashMap::new(),
@@ -1402,6 +1406,9 @@ impl Daemon {
                     "When you need a task update to continue, run `axiopera wait` in the foreground."
                 }
             }
+            Some("dsh") => {
+                "If axiopera_inbox is available, use it when notified. Otherwise run `axiopera wait` with run_in_background and collect updates with `axiopera inbox`."
+            }
             Some("opencode") => {
                 "If your shell supports it, keep one `axiopera wait` running with `background: true` while tasks are active. Otherwise, run it when you need a task update to continue."
             }
@@ -1426,7 +1433,7 @@ impl Daemon {
         out: &mut Out<'_, W>,
     ) -> Result<i32> {
         let host = self.caller_host(caller);
-        let parent = if matches!(host, Some("pi" | "opencode")) {
+        let parent = if matches!(host, Some("pi" | "opencode" | "dsh")) {
             self.lock()
                 .tasks
                 .get(id)
@@ -1494,7 +1501,12 @@ impl Daemon {
     ) -> Result<&'static str> {
         let (reply, receive) = oneshot::channel();
         let mut input = task::Input {
-            text: message,
+            message: Message::Sent {
+                from: caller.to_owned(),
+                body: answer.map_or(0, |(_, text)| message.len() - text.len()),
+                answer: answer.map(|(id, _)| id.to_owned()),
+                text: message,
+            },
             reply,
         };
         let handed = 'handoff: {
@@ -1508,8 +1520,8 @@ impl Daemon {
                     format!("{id} was taken over outside axiopera"),
                 );
             }
+            check_tier(entry.task.agent, tier.unwrap_or(entry.task.tier))?;
             if let Some(tier) = tier.filter(|tier| *tier != entry.task.tier) {
-                check_tier(entry.task.agent, tier)?;
                 if identity::task_of(caller).is_some() && entry.task.parent != caller {
                     return refuse(ErrorCode::Invalid, format!("{id} is not your sub-task"));
                 }
@@ -1579,7 +1591,7 @@ impl Daemon {
                 task.status = Status::Queued;
             }
             // Claim the answer and persist accepted input in the same snapshot.
-            task.pending_inputs.push(input.text.clone());
+            task.pending_inputs.push(input.message.clone());
             task.updated_ms = store::now_ms();
             self.store.save(&task)?;
             if entry.actor.is_none() || (entry.releasing && entry.task.status.is_stopped()) {
@@ -1600,7 +1612,7 @@ impl Daemon {
                     }
                 }
             }
-            entry.pending.push(input.text);
+            entry.pending.push(input.message);
             false
         };
         if handed {
@@ -1697,7 +1709,7 @@ impl Daemon {
         let how = self
             .input_with_answer(caller, &task, message, None, env, Some((qid, &answer)))
             .await?;
-        self.try_emit(&task, "answered", json!({"id": qid}))?;
+        self.try_emit(&task, "answered", json!({"id": qid, "from": caller}))?;
         self.input_receipt(
             caller,
             &task,
@@ -1763,8 +1775,13 @@ impl Daemon {
             .map(|e| e.task.parent.clone())
             .unwrap_or_default();
         let to = self.find(&parent, to)?;
-        let message =
-            format!("[axiopera] Note from sibling task {me} (not an instruction):\n{text}");
+        let header = format!("[axiopera] Note from sibling task {me} (not an instruction):\n");
+        let message = Message::Sent {
+            from: caller.to_owned(),
+            body: header.len(),
+            text: header + &text,
+            answer: None,
+        };
         let how = {
             let mut st = self.lock();
             let Some(entry) = st.tasks.get_mut(&to) else {
@@ -1835,6 +1852,7 @@ impl Daemon {
                     format!("{id} has no native session yet"),
                 );
             };
+            let web_session = (entry.task.agent == Agent::Dsh).then(|| session.clone());
             let resume = match entry.task.agent {
                 Agent::Claude => format!("claude --resume {session}"),
                 Agent::Codebuddy => format!("codebuddy --resume {session}"),
@@ -1846,6 +1864,7 @@ impl Daemon {
                     entry.task.session_file.as_ref().map(|f| f.path.as_path()),
                     entry.task.pi_profile.as_ref(),
                 ),
+                Agent::Dsh => "dsh --profile web".to_owned(),
                 Agent::Opencode => format!("opencode --session {session}"),
             };
             let mut task = entry.task.clone();
@@ -1855,19 +1874,28 @@ impl Daemon {
             entry.task = task;
             entry.pending.clear();
             entry.mail.clear();
-            (entry.task.cwd.clone(), resume)
+            (entry.task.cwd.clone(), resume, web_session)
         };
         self.try_emit(
             &id,
             "detached",
             json!({"reason": "handed over with axiopera detach"}),
         )?;
-        let (cwd, resume) = task;
-        out.text(
-            format!("{id} detached; the user can continue it in the native CLI:\n  cd \"{}\"\n  {resume}", cwd.display()),
-            json!({"task": id, "cwd": cwd, "command": resume}),
-        )
-        .await?;
+        let (cwd, resume, web_session) = task;
+        let mut data = json!({"task": id, "cwd": cwd, "command": resume});
+        let text = if let Some(session) = web_session {
+            data["session"] = json!(session);
+            format!(
+                "{id} detached. Open session {session} in DSH Web.\n  cd \"{}\"\n  {resume}",
+                cwd.display()
+            )
+        } else {
+            format!(
+                "{id} detached; the user can continue it in the native CLI:\n  cd \"{}\"\n  {resume}",
+                cwd.display()
+            )
+        };
+        out.text(text, data).await?;
         Ok(ipc::exit::OK)
     }
 
@@ -3053,9 +3081,14 @@ impl Daemon {
 
 fn check_tier(agent: Agent, tier: ipc::Tier) -> Result<()> {
     match (agent, tier) {
-        (Agent::Pi, ipc::Tier::Read | ipc::Tier::Work) => {
-            refuse(ErrorCode::Invalid, "Pi supports --tier full only")
-        }
+        (Agent::Dsh, ipc::Tier::Work) => refuse(
+            ErrorCode::Invalid,
+            "DSH supports --tier read and --tier full",
+        ),
+        (Agent::Pi, ipc::Tier::Work) => refuse(
+            ErrorCode::Invalid,
+            "Pi supports --tier read and --tier full",
+        ),
         (Agent::Opencode, ipc::Tier::Work) => refuse(
             ErrorCode::Invalid,
             "OpenCode supports --tier read and --tier full",

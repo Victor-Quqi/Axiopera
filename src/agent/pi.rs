@@ -1,8 +1,7 @@
 //! Pi's JSONL RPC. Each native process owns a single writable session.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -67,29 +66,7 @@ pub struct Pi {
     client: Client,
     state: Arc<Mutex<State>>,
     events: Events,
-    _extension: CatalogExtension,
-}
-
-struct CatalogExtension(PathBuf);
-
-impl CatalogExtension {
-    fn create() -> Result<Self> {
-        let path = std::env::temp_dir().join(format!("axiopera-pi-{}.ts", uuid::Uuid::new_v4()));
-        let mut options = std::fs::OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&path)?;
-        let ext = Self(path);
-        file.write_all(include_bytes!("pi-catalog.ts"))?;
-        Ok(ext)
-    }
-}
-
-impl Drop for CatalogExtension {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+    _extension: super::TempFile,
 }
 
 impl Pi {
@@ -98,13 +75,24 @@ impl Pi {
     }
 
     pub async fn start(spec: &StartSpec, exe: &Path, events: Events) -> Result<Self> {
-        ensure!(spec.tier == Tier::Full, "Pi supports only the full tier");
+        ensure!(
+            spec.tier != Tier::Work,
+            "Pi supports --tier read and --tier full"
+        );
         let mut args = vec![
             "--mode".into(),
             "rpc".into(),
             "--append-system-prompt".into(),
             super::protocol_text(spec),
         ];
+        if spec.tier == Tier::Read {
+            args.extend([
+                "--no-extensions".into(),
+                "--no-mcp".into(),
+                "--tools".into(),
+                "read,grep,find,ls,ask,tell,answers".into(),
+            ]);
+        }
         if let Some(path) = &spec.resume_file {
             args.extend(["--session".into(), path.to_string_lossy().into_owned()]);
         } else if let Some(id) = &spec.resume {
@@ -114,6 +102,16 @@ impl Pi {
         if let Some(effort) = &spec.effort {
             args.extend(["--thinking".into(), effort.clone()]);
         }
+        let mut options = json!({
+            "model": spec.model,
+            "effort": spec.effort,
+            "resume": spec.resume.is_some(),
+            "read": spec.tier == Tier::Read,
+        });
+        if spec.tier == Tier::Read {
+            options["axiopera_bin"] = json!(std::env::current_exe()?);
+            options["task_id"] = json!(spec.task_id);
+        }
         let (pi, state) = Self::launch(
             exe,
             &args,
@@ -121,7 +119,7 @@ impl Pi {
             &spec.env,
             spec.trace.as_deref(),
             events,
-            json!({"model":spec.model, "effort":spec.effort, "resume":spec.resume.is_some()}),
+            options,
         )
         .await?;
         let id = state["sessionId"]
@@ -171,7 +169,7 @@ impl Pi {
         mut options: Value,
     ) -> Result<(Self, Value)> {
         loop {
-            let extension = CatalogExtension::create()?;
+            let extension = super::TempFile::create("pi", "ts", include_bytes!("pi-catalog.ts"))?;
             let mut args = args.to_vec();
             args.extend([
                 "--extension".into(),
@@ -235,7 +233,7 @@ impl Pi {
         }
     }
 
-    fn read(proc: Proc, stdout: ChildStdout, events: Events, extension: CatalogExtension) -> Self {
+    fn read(proc: Proc, stdout: ChildStdout, events: Events, extension: super::TempFile) -> Self {
         let state = Arc::<Mutex<State>>::default();
         let client = Client {
             writer: proc.stdin.clone(),

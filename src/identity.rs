@@ -9,20 +9,21 @@ pub const PI_NOTIFY_VAR: &str = "AXIOPERA_PI_NOTIFY";
 pub const PI_WATCH_VAR: &str = "AXIOPERA_PI_WATCH";
 
 /// Session variables hosts inject into their shell commands, and the caller prefix for each.
-pub const HOST_VARS: [(&str, &str); 7] = [
+pub const HOST_VARS: [(&str, &str); 8] = [
     ("CLAUDE_CODE_SESSION_ID", "claude"),
     ("CODEBUDDY_SESSION_ID", "codebuddy"),
     ("CODEX_THREAD_ID", "codex"),
     ("GROK_SESSION_ID", "grok"),
     ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
     ("PI_SESSION_ID", "pi"),
+    ("DSH_SESSION_ID", "dsh"),
     ("OPENCODE_SESSION_ID", "opencode"),
 ];
 
 /// Host identity variables a sub-agent must not inherit from its caller, including the
 /// credentials of a Claude Code session's inbox, and the client name the Codex app and IDE
 /// extension give their sessions.
-pub const STRIP_VARS: [&str; 28] = [
+pub const STRIP_VARS: [&str; 29] = [
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
     "CODEBUDDY_SESSION_ID",
@@ -48,6 +49,7 @@ pub const STRIP_VARS: [&str; 28] = [
     "CLAUDE_CODE_MESSAGING_TOKEN",
     "PI_SESSION_ID",
     "PI_SESSION_FILE",
+    "DSH_SESSION_ID",
     PI_NOTIFY_VAR,
     PI_WATCH_VAR,
     "OPENCODE_SESSION_ID",
@@ -196,6 +198,7 @@ mod tests {
             ("GROK_SESSION_ID", "grok"),
             ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
             ("PI_SESSION_ID", "pi"),
+            ("DSH_SESSION_ID", "dsh"),
             ("OPENCODE_SESSION_ID", "opencode"),
         ] {
             let parent = detect(env(&[(TASK_VAR, "t1"), (var, "parent")]), no_ancestors);

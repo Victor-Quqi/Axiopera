@@ -63,6 +63,42 @@ impl Fingerprint {
     }
 }
 
+/// The initial prompt is a string, as are inputs saved before sender tracking.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Message {
+    Plain(String),
+    Sent {
+        from: String,
+        text: String,
+        body: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
+    },
+}
+
+#[cfg(test)]
+impl From<&str> for Message {
+    fn from(text: &str) -> Self {
+        Self::Plain(text.to_owned())
+    }
+}
+
+#[cfg(test)]
+impl PartialEq<&str> for Message {
+    fn eq(&self, other: &&str) -> bool {
+        self.text() == *other
+    }
+}
+
+impl Message {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Plain(text) | Self::Sent { text, .. } => text,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Task {
     pub id: String,
@@ -94,9 +130,9 @@ pub struct Task {
     #[serde(default)]
     pub questions: Vec<Question>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_inputs: Vec<String>,
+    pub pending_inputs: Vec<Message>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_mail: Vec<String>,
+    pub pending_mail: Vec<Message>,
     pub stalled: bool,
     pub detached: bool,
     pub created_ms: u64,

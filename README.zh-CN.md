@@ -4,7 +4,7 @@
 
 **更轻量、更高效、更易用，低侵入性的 agent 协作工具**
 
-Axiopera 支持 Claude Code、CodeBuddy CLI、Codex、Grok Build、Antigravity CLI、Pi 和 OpenCode v2 互相派发任务。
+Axiopera 支持 Claude Code、CodeBuddy CLI、Codex、Grok Build、Antigravity CLI、Pi、DeepSeek Harness（DSH）和 OpenCode v2 互相派发任务。
 
 你可以在 Claude Code 中说：
 
@@ -40,14 +40,16 @@ axiopera skill install all
 
 装好后新开会话即可使用 `axiopera-multi-harness-delegation`。只给某个 agent 安装时，把 `all` 换成 `claude`、`codebuddy`、`codex`、`grok`、`agy`（Antigravity CLI）、`pi` 或 `opencode`。Codex 独立版安装到 `~/.codex/skills/`。使用 Codex 插件时，插件已包含同一份 Skill。[安装位置与迁移](docs/usage.md#skill-与-codex-插件)
 
-**以下两种子任务提醒需要插件**
+**以下子任务提醒需要插件或扩展**
 
 <details>
 <summary>Codex 桌面端 / VS Code 的轮中提醒</summary>
 
-这两个客户端默认在本轮结束后才提醒 Codex。装插件后，下一次工具调用返回时就能处理子任务的消息。普通 Codex 终端已支持轮中提醒。
+这两个客户端默认在本轮结束后才提醒 Codex。装插件后，下一次工具调用返回时就能处理子任务的消息。Codex 终端连接 0.151.0 或更高版本的共享 daemon 时已支持轮中提醒。
 
-插件自带 Skill。在终端运行以下命令，然后在 Codex 中信任插件的 hook，再新开会话。
+**插件自带 Skill，单独安装会重复。**
+
+在终端运行以下命令，然后在 Codex 中信任插件的 hook，再新开会话。
 
 ```sh
 codex plugin marketplace add Victor-Quqi/Axiopera
@@ -55,6 +57,19 @@ codex plugin add axiopera@axiopera
 ```
 
 [插件管理与卸载](docs/usage.md#skill-与-codex-插件)
+
+</details>
+
+<details>
+<summary>唤醒空闲的 DSH Web 会话</summary>
+
+要在 DSH Web 中接收子任务提醒，在 Axiopera 仓库根目录运行以下命令。
+
+```sh
+dsh plugin --profile web add ./plugins/dsh
+```
+
+派发给 DSH 时指定 `--tier read` 或 `--tier full`，无需安装此插件。
 
 </details>
 

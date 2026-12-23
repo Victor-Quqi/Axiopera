@@ -11,6 +11,14 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+#[derive(Default)]
+pub enum PushStatus {
+    #[default]
+    Closed,
+    Unsupported,
+    Ready,
+}
+
 pub struct Remote {
     _child: Child,
     stdin: ChildStdin,
@@ -18,7 +26,7 @@ pub struct Remote {
     buf: Vec<u8>,
     /// Through the shared daemon rather than a private app-server.
     shared: bool,
-    tool_output: bool,
+    supports_tool_output: bool,
     next: u64,
     /// A message went out and was not refused.
     sent: bool,
@@ -83,27 +91,26 @@ impl Remote {
             _child: child,
             buf: Vec::new(),
             shared,
-            tool_output: false,
+            supports_tool_output: false,
             next: 0,
             sent: false,
         })
     }
 
     async fn initialize(&mut self) -> Result<()> {
-        // The queue and, on Codex 0.150, thread/turns/list require the experimental API.
+        // The private app-server's queue requires the experimental API.
         let params = json!({
             "clientInfo": {"name": "axiopera", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi": true},
         });
         let server = self.call("initialize", params).await?;
-        self.tool_output = supports_tool_output(&server);
+        self.supports_tool_output = supports_tool_output(&server);
         self.send(json!({"method": "initialized", "params": {}}))
             .await
     }
 
-    /// Whether the session is open in the daemon. A closed one must not be messaged: that
-    /// would run a turn nobody watches.
-    pub async fn is_open(&mut self, thread: &str) -> Result<bool> {
+    /// A closed session may belong to a private app-server with its own queue.
+    pub async fn push_status(&mut self, thread: &str) -> Result<PushStatus> {
         let mut cursor = Value::Null;
         loop {
             let page = self
@@ -111,80 +118,40 @@ impl Remote {
                 .await?;
             let ids = page["data"].as_array().into_iter().flatten();
             if ids.filter_map(Value::as_str).any(|id| id == thread) {
-                return Ok(true);
+                return Ok(if self.supports_tool_output {
+                    PushStatus::Ready
+                } else {
+                    PushStatus::Unsupported
+                });
             }
             cursor = page["nextCursor"].clone();
             if cursor.is_null() {
-                return Ok(false);
+                return Ok(PushStatus::Closed);
             }
         }
-    }
-
-    pub fn uses_tool_output(&self) -> bool {
-        self.tool_output
     }
 
     /// Codex routes tool output into the running turn or starts one atomically. The batch
     /// name survives a reload, so a lost acknowledgement can be checked without the body.
-    pub async fn message(&mut self, thread: &str, text: &str, id: &str) -> Result<&'static str> {
-        if self.tool_output {
-            self.sent = true;
-            self.call(
-                "turn/start",
-                json!({
-                    "threadId": thread, "input": [],
-                    "toolOutput": {"namespace": "axiopera", "name": batch_name(id), "output": text},
-                }),
-            )
-            .await?;
-            return Ok("sent tool output");
-        }
-        let input = json!([{"type": "text", "text": text}]);
-        let mut last_err = None;
-        // The session may start or end a turn between our look and our message.
-        for _ in 0..3 {
-            let turns = self
-                .call(
-                    "thread/turns/list",
-                    json!({"threadId": thread, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}),
-                )
-                .await?;
-            let last = &turns["data"][0];
-            // Cleared again by a refusal.
-            self.sent = true;
-            let sent = if last["status"] == "inProgress" {
-                self.call(
-                    "turn/steer",
-                    json!({
-                        "threadId": thread, "expectedTurnId": last["id"], "input": input,
-                        "clientUserMessageId": id,
-                    }),
-                )
-                .await
-                .map(|_| "steered into its running turn")
-            } else {
-                self.call(
-                    "turn/start",
-                    json!({"threadId": thread, "input": input, "clientUserMessageId": id}),
-                )
-                .await
-                .map(|_| "started a turn")
-            };
-            match sent {
-                Ok(how) => return Ok(how),
-                Err(e) if self.sent => return Err(e),
-                Err(e) => last_err = Some(e),
-            }
-        }
-        Err(last_err.unwrap())
+    pub async fn push(&mut self, thread: &str, text: &str, id: &str) -> Result<()> {
+        self.sent = true;
+        self.call(
+            "turn/start",
+            json!({
+                "threadId": thread, "input": [],
+                "toolOutput": {"namespace": "axiopera", "name": batch_name(id), "output": text},
+            }),
+        )
+        .await?;
+        Ok(())
     }
 
-    /// Whether `message` got its message out, even if it then failed waiting for the answer.
+    /// A lost reply leaves the batch pending until it can be read back.
     pub fn sent(&self) -> bool {
         self.sent
     }
 
-    /// Check either receipt format, even if the daemon changed versions since the push.
+    /// A batch sent before Axiopera 0.6 can have a user message receipt.
     /// Input to a running turn can take a while to appear in its items.
     pub async fn contains_message(&mut self, thread: &str, id: &str) -> Result<bool> {
         let mut cursor = Value::Null;
@@ -308,7 +275,7 @@ impl Remote {
                 continue;
             }
             if let Some(e) = m.get("error") {
-                if matches!(method, "turn/steer" | "turn/start") {
+                if method == "turn/start" {
                     self.sent = false;
                 }
                 bail!("{method}: {}", e["message"].as_str().unwrap_or("failed"));
